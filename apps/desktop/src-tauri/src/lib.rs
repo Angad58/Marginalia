@@ -1,5 +1,8 @@
+mod storage;
+
 use serde::Serialize;
 use std::path::PathBuf;
+use storage::LoadedBundle;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,10 +30,55 @@ fn get_app_info() -> AppInfo {
     }
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn save_document_bundle(
+    library_dir: String,
+    doc_id: String,
+    meta_json: String,
+    frames_json: String,
+    strokes_json: String,
+    highlights_json: String,
+    view_state_json: Option<String>,
+    device_id: String,
+    pdf_bytes: Option<Vec<u8>>,
+) -> Result<(), String> {
+    storage::save_bundle(
+        &PathBuf::from(library_dir),
+        &doc_id,
+        &meta_json,
+        &frames_json,
+        &strokes_json,
+        &highlights_json,
+        view_state_json.as_deref(),
+        &device_id,
+        pdf_bytes.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn load_document_bundle(
+    library_dir: String,
+    doc_id: String,
+    device_id: String,
+) -> Result<LoadedBundle, String> {
+    storage::load_bundle(&PathBuf::from(library_dir), &doc_id, &device_id)
+}
+
+#[tauri::command]
+fn list_library_documents(library_dir: String) -> Result<Vec<String>, String> {
+    storage::list_document_metas(&PathBuf::from(library_dir))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_info])
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            save_document_bundle,
+            load_document_bundle,
+            list_library_documents
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Marginalia");
 }

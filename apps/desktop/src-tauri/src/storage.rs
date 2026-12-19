@@ -1,0 +1,178 @@
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedBundle {
+    pub doc_id: String,
+    pub meta_json: String,
+    pub frames_json: Option<String>,
+    pub strokes_json: Option<String>,
+    pub highlights_json: Option<String>,
+    pub view_state_json: Option<String>,
+    pub pdf_bytes: Option<Vec<u8>>,
+}
+
+/// Writes bytes atomically using a temporary file + fsync + rename so cloud sync tools
+/// (OneDrive, Google Drive, Dropbox, Syncthing) never observe partial or corrupted JSON.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating directory: {e}"))?;
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bundle");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+
+    {
+        let mut file = File::create(&tmp_path)
+            .map_err(|e| format!("Failed creating temp file {}: {e}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing temp file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed fsync on temp file: {e}"))?;
+    }
+
+    // On Windows, fs::rename may fail if destination exists; remove destination cleanly first
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| format!("Failed replacing existing file: {e}"))?;
+    }
+    fs::rename(&tmp_path, path)
+        .map_err(|e| format!("Failed atomic rename to {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn bundle_dir(library_dir: &Path, doc_id: &str) -> PathBuf {
+    library_dir.join("docs").join(doc_id)
+}
+
+pub fn save_bundle(
+    library_dir: &Path,
+    doc_id: &str,
+    meta_json: &str,
+    frames_json: &str,
+    strokes_json: &str,
+    highlights_json: &str,
+    view_state_json: Option<&str>,
+    device_id: &str,
+    pdf_bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    let dir = bundle_dir(library_dir, doc_id);
+    let ann_dir = dir.join("annotations");
+
+    write_atomic(&dir.join("meta.json"), meta_json.as_bytes())?;
+    write_atomic(&dir.join("frames.json"), frames_json.as_bytes())?;
+    write_atomic(&ann_dir.join("strokes.json"), strokes_json.as_bytes())?;
+    write_atomic(&ann_dir.join("highlights.json"), highlights_json.as_bytes())?;
+
+    if let Some(vs) = view_state_json {
+        let safe_device = device_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect::<String>();
+        let vs_name = format!("view-state.{safe_device}.json");
+        write_atomic(&dir.join(vs_name), vs.as_bytes())?;
+    }
+
+    if let Some(bytes) = pdf_bytes {
+        let pdf_path = dir.join("source.pdf");
+        if !pdf_path.exists() {
+            write_atomic(&pdf_path, bytes)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn load_bundle(
+    library_dir: &Path,
+    doc_id: &str,
+    device_id: &str,
+) -> Result<LoadedBundle, String> {
+    let dir = bundle_dir(library_dir, doc_id);
+    let ann_dir = dir.join("annotations");
+
+    let meta_json = fs::read_to_string(dir.join("meta.json"))
+        .map_err(|e| format!("Failed reading meta.json: {e}"))?;
+    let frames_json = fs::read_to_string(dir.join("frames.json")).ok();
+    let strokes_json = fs::read_to_string(ann_dir.join("strokes.json")).ok();
+    let highlights_json = fs::read_to_string(ann_dir.join("highlights.json")).ok();
+
+    let safe_device = device_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>();
+    let view_state_json = fs::read_to_string(dir.join(format!("view-state.{safe_device}.json"))).ok();
+    let pdf_bytes = fs::read(dir.join("source.pdf")).ok();
+
+    Ok(LoadedBundle {
+        doc_id: doc_id.to_string(),
+        meta_json,
+        frames_json,
+        strokes_json,
+        highlights_json,
+        view_state_json,
+        pdf_bytes,
+    })
+}
+
+pub fn list_document_metas(library_dir: &Path) -> Result<Vec<String>, String> {
+    let docs_dir = library_dir.join("docs");
+    if !docs_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut metas = Vec::new();
+    let entries = fs::read_dir(&docs_dir).map_err(|e| format!("Failed reading docs dir: {e}"))?;
+    for entry in entries.flatten() {
+        let meta_path = entry.path().join("meta.json");
+        if meta_path.is_file() {
+            if let Ok(text) = fs::read_to_string(meta_path) {
+                metas.push(text);
+            }
+        }
+    }
+    Ok(metas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_atomic_bundle_and_isolates_device_view_state() {
+        let tmp = std::env::temp_dir().join(format!("marginalia_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        save_bundle(
+            &tmp,
+            "doc-1",
+            r#"{"id":"doc-1","title":"Test Book"}"#,
+            r#"[]"#,
+            r#"[{"id":"s1"}]"#,
+            r#"[{"id":"h1"}]"#,
+            Some(r#"{"deviceId":"pc","scale":1.2}"#),
+            "pc",
+            Some(b"%PDF-1.7 test"),
+        )
+        .expect("save should succeed");
+
+        let loaded_pc = load_bundle(&tmp, "doc-1", "pc").expect("load pc should succeed");
+        assert!(loaded_pc.view_state_json.unwrap().contains("1.2"));
+        assert_eq!(loaded_pc.pdf_bytes.unwrap(), b"%PDF-1.7 test");
+
+        // Second device does not collide with PC view state
+        let loaded_laptop = load_bundle(&tmp, "doc-1", "hp-laptop").expect("load laptop should succeed");
+        assert!(loaded_laptop.view_state_json.is_none());
+        assert!(loaded_laptop.strokes_json.unwrap().contains("s1"));
+
+        let metas = list_document_metas(&tmp).expect("list should succeed");
+        assert_eq!(metas.len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

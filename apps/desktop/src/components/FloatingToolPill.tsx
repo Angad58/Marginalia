@@ -2,9 +2,11 @@ import React, { useRef, useState } from "react";
 import {
   ArrowUpRight,
   Eraser,
+  Feather,
   GripVertical,
   Hand,
   Highlighter,
+  MoreHorizontal,
   PenTool,
   Pencil,
   Redo2,
@@ -27,8 +29,12 @@ interface FloatingToolPillProps {
   onSelectColor: (color: string) => void;
   strokeSize: number;
   onChangeSize: (size: number) => void;
-  quickShapeEnabled: boolean;
-  onToggleQuickShape: () => void;
+  /** Default false = Line-Aware Highlight Snap is ON; checking reverses to freehand */
+  freehandHighlighter: boolean;
+  onToggleFreehandHighlighter: () => void;
+  /** Default false = QuickShape Hold-to-Snap is ON; checking reverses to raw freehand */
+  freehandPen: boolean;
+  onToggleFreehandPen: () => void;
   barrelAction: "erase" | "pan";
   onChangeBarrelAction: (action: "erase" | "pan") => void;
   canUndo: boolean;
@@ -40,6 +46,8 @@ interface FloatingToolPillProps {
   theme: ThemeMode;
 }
 
+const SECONDARY_TOOLS: ActiveTool[] = ["fine-pen", "pencil", "hand"];
+
 export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   activeTool,
   onSelectTool,
@@ -47,8 +55,10 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onSelectColor,
   strokeSize,
   onChangeSize,
-  quickShapeEnabled,
-  onToggleQuickShape,
+  freehandHighlighter,
+  onToggleFreehandHighlighter,
+  freehandPen,
+  onToggleFreehandPen,
   barrelAction,
   onChangeBarrelAction,
   canUndo,
@@ -59,7 +69,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onChangeDockEdge,
   theme,
 }) => {
-  const [showPopover, setShowPopover] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"none" | "more" | "settings">("none");
   const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
   const dragPointerId = useRef<number | null>(null);
 
@@ -70,11 +80,14 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         ? PEN_SWATCHES_DARK
         : PEN_SWATCHES_LIGHT;
 
+  const isSecondaryActive = SECONDARY_TOOLS.includes(activeTool);
+
   const handleGripDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragPointerId.current = e.pointerId;
     setDraggingPos({ x: e.clientX, y: e.clientY });
+    setOpenMenu("none");
   };
 
   const handleGripMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -114,14 +127,47 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       }
     : undefined;
 
-  const toolItems: Array<{ id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }> = [
-    { id: "pen", label: "Fountain Pen", shortcut: "P", icon: <PenTool size={17} /> },
-    { id: "pencil", label: "Graphite Pencil", shortcut: "C", icon: <Pencil size={17} /> },
-    { id: "highlighter", label: "Chisel Highlighter", shortcut: "H", icon: <Highlighter size={17} /> },
+  const primaryTools: Array<{ id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }> = [
+    { id: "pen", label: "Pen & Underline", shortcut: "P", icon: <PenTool size={17} /> },
+    { id: "highlighter", label: "Line-Aware Highlighter", shortcut: "H", icon: <Highlighter size={17} /> },
     { id: "arrow", label: "Pointer Arrow", shortcut: "A", icon: <ArrowUpRight size={18} /> },
-    { id: "eraser", label: "Stroke Eraser", shortcut: "E", icon: <Eraser size={17} /> },
-    { id: "hand", label: "Pan Desk", shortcut: "V", icon: <Hand size={17} /> },
+    { id: "eraser", label: "Stroke & Highlight Eraser", shortcut: "E", icon: <Eraser size={17} /> },
   ];
+
+  const moreTools: Array<{
+    id: ActiveTool;
+    label: string;
+    desc: string;
+    shortcut: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: "fine-pen",
+      label: "Fine Nib Pen",
+      desc: "Thin precision ink for compact notes",
+      shortcut: "N",
+      icon: <Feather size={16} />,
+    },
+    {
+      id: "pencil",
+      label: "Graphite Pencil",
+      desc: "Textured stroke with HP pen tilt shading",
+      shortcut: "C",
+      icon: <Pencil size={16} />,
+    },
+    {
+      id: "hand",
+      label: "Pan Desk",
+      desc: "Drag canvas with mouse (or hold Space)",
+      shortcut: "V",
+      icon: <Hand size={16} />,
+    },
+  ];
+
+  const selectToolAndClose = (tool: ActiveTool) => {
+    onSelectTool(tool);
+    setOpenMenu("none");
+  };
 
   return (
     <aside
@@ -140,18 +186,29 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <GripVertical size={15} />
       </div>
 
-      {toolItems.map((item) => (
+      {primaryTools.map((item) => (
         <button
           key={item.id}
           type="button"
           className={`tool-btn ${activeTool === item.id ? "tool-btn--active" : ""}`}
           title={`${item.label} (${item.shortcut})`}
           aria-pressed={activeTool === item.id}
-          onClick={() => onSelectTool(item.id)}
+          onClick={() => selectToolAndClose(item.id)}
         >
           {item.icon}
         </button>
       ))}
+
+      {/* Three-dots More Tools popup trigger */}
+      <button
+        type="button"
+        className={`tool-btn ${isSecondaryActive || openMenu === "more" ? "tool-btn--active" : ""}`}
+        title="More tools (Fine Pen, Graphite Pencil, Pan)"
+        aria-expanded={openMenu === "more"}
+        onClick={() => setOpenMenu((m) => (m === "more" ? "none" : "more"))}
+      >
+        <MoreHorizontal size={17} />
+      </button>
 
       <div className="tool-divider" />
 
@@ -171,9 +228,10 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
 
       <button
         type="button"
-        className={`tool-btn ${showPopover ? "tool-btn--active" : ""}`}
-        title="Stroke thickness & HP Pen settings"
-        onClick={() => setShowPopover((prev) => !prev)}
+        className={`tool-btn ${openMenu === "settings" ? "tool-btn--active" : ""}`}
+        title="Stroke thickness & snap settings"
+        aria-expanded={openMenu === "settings"}
+        onClick={() => setOpenMenu((m) => (m === "settings" ? "none" : "settings"))}
       >
         <SlidersHorizontal size={16} />
       </button>
@@ -200,7 +258,31 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <Redo2 size={17} />
       </button>
 
-      {showPopover && (
+      {/* Compact More Tools Popup */}
+      {openMenu === "more" && (
+        <div className="ink-popover more-tools-popover" role="menu" aria-label="More tools">
+          <div className="popover-section-label">More Tools</div>
+          {moreTools.map((tool) => (
+            <button
+              key={tool.id}
+              type="button"
+              role="menuitem"
+              className={`more-tool-item ${activeTool === tool.id ? "more-tool-item--active" : ""}`}
+              onClick={() => selectToolAndClose(tool.id)}
+            >
+              <span className="more-tool-icon">{tool.icon}</span>
+              <span className="more-tool-text">
+                <span className="more-tool-name">{tool.label}</span>
+                <span className="more-tool-desc">{tool.desc}</span>
+              </span>
+              <kbd className="more-tool-kbd">{tool.shortcut}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Stroke Weight & Snap Settings Popover */}
+      {openMenu === "settings" && (
         <div className="ink-popover" role="dialog" aria-label="Ink & HP Pen Settings">
           <div className="popover-row">
             <span>Stroke Weight</span>
@@ -209,19 +291,28 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
           <input
             type="range"
             min={1.4}
-            max={9}
+            max={8}
             step={0.2}
             value={strokeSize}
             className="popover-slider"
             onChange={(e) => onChangeSize(Number(e.target.value))}
           />
 
-          <label className="popover-toggle">
-            <span>QuickShape Hold-to-Snap</span>
+          <label className="popover-toggle" title="Line-aware word snapping is ON by default. Check to draw freehand highlighter instead.">
+            <span>Freehand Highlighter (no snap)</span>
             <input
               type="checkbox"
-              checked={quickShapeEnabled}
-              onChange={onToggleQuickShape}
+              checked={freehandHighlighter}
+              onChange={onToggleFreehandHighlighter}
+            />
+          </label>
+
+          <label className="popover-toggle" title="Hold-to-snap straight underlines is ON by default. Check for raw freehand only.">
+            <span>Disable Pen Hold-to-Snap</span>
+            <input
+              type="checkbox"
+              checked={freehandPen}
+              onChange={onToggleFreehandPen}
             />
           </label>
 

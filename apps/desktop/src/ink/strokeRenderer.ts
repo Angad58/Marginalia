@@ -1,5 +1,11 @@
 import { getStroke } from "perfect-freehand";
-import type { CameraState, InkPoint, InkStroke, PageFrame } from "@marginalia/shared";
+import type {
+  CameraState,
+  InkPoint,
+  InkStroke,
+  PageFrame,
+  TextHighlight,
+} from "@marginalia/shared";
 import type { ThemeMode } from "../state/studioState";
 
 function getSvgPathFromStroke(stroke: number[][]): Path2D {
@@ -20,7 +26,10 @@ function getSvgPathFromStroke(stroke: number[][]): Path2D {
   return path;
 }
 
-function getStrokeOffset(stroke: InkStroke, framesById: Map<string, PageFrame>): { ox: number; oy: number } {
+function getStrokeOffset(
+  stroke: InkStroke,
+  framesById: Map<string, PageFrame>,
+): { ox: number; oy: number } {
   if (stroke.space === "page" && stroke.pageId) {
     const frame = framesById.get(stroke.pageId);
     if (frame) {
@@ -39,6 +48,78 @@ function averageTiltMagnitude(points: InkPoint[]): number {
   return sum / points.length;
 }
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+export function drawTextHighlight(
+  ctx: CanvasRenderingContext2D,
+  highlight: TextHighlight,
+  framesById: Map<string, PageFrame>,
+  theme: ThemeMode,
+  isPulsing = false,
+): void {
+  const frame = framesById.get(highlight.pageId);
+  if (!frame) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = theme === "light" ? "multiply" : "screen";
+  ctx.globalAlpha = theme === "light" ? 0.36 : 0.28;
+  ctx.fillStyle = highlight.color;
+
+  for (const rect of highlight.rects) {
+    const padX = 2.5;
+    const padY = 1;
+    drawRoundedRect(
+      ctx,
+      frame.x + rect.x - padX,
+      frame.y + rect.y - padY,
+      rect.width + padX * 2,
+      rect.height + padY * 2,
+      3.5,
+    );
+    ctx.fill();
+  }
+
+  if (isPulsing) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = theme === "light" ? "#B84430" : "#F2B84B";
+    ctx.lineWidth = 2;
+    for (const rect of highlight.rects) {
+      drawRoundedRect(
+        ctx,
+        frame.x + rect.x - 4,
+        frame.y + rect.y - 3,
+        rect.width + 8,
+        rect.height + 6,
+        5,
+      );
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawInkStroke(
   ctx: CanvasRenderingContext2D,
   stroke: InkStroke,
@@ -50,41 +131,74 @@ export function drawInkStroke(
   ctx.save();
   if (stroke.tool === "highlighter") {
     ctx.globalCompositeOperation = theme === "light" ? "multiply" : "screen";
-    ctx.globalAlpha = theme === "light" ? stroke.opacity : Math.min(stroke.opacity, 0.34);
+    ctx.globalAlpha = theme === "light" ? stroke.opacity : Math.min(stroke.opacity, 0.3);
   } else {
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = stroke.opacity;
   }
 
-  // Snapped QuickShape (ruler-straight underline or crisp arrow)
+  // Snapped QuickShape (ruler-straight underline or sleek notched-dart arrow)
   if (stroke.snappedShape) {
     const { kind, x1, y1, x2, y2 } = stroke.snappedShape;
     const sx1 = x1 + ox;
     const sy1 = y1 + oy;
     const sx2 = x2 + ox;
     const sy2 = y2 + oy;
+    const len = Math.hypot(sx2 - sx1, sy2 - sy1);
 
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
-    ctx.lineWidth = stroke.tool === "highlighter" ? stroke.size * 3.4 : stroke.size;
-    ctx.lineCap = stroke.tool === "highlighter" ? "butt" : "round";
-    ctx.lineJoin = "round";
-
-    ctx.beginPath();
-    ctx.moveTo(sx1, sy1);
-    ctx.lineTo(sx2, sy2);
-    ctx.stroke();
 
     if (kind === "arrow") {
+      if (len < 4) {
+        ctx.restore();
+        return;
+      }
       const angle = Math.atan2(sy2 - sy1, sx2 - sx1);
-      const headLen = Math.max(10, stroke.size * 4.2);
-      const spread = Math.PI / 6.2;
+      const shaftWidth = Math.max(1.8, stroke.size * 0.82);
+      const headLen = Math.min(len * 0.42, Math.max(10, shaftWidth * 4.4));
+      const spread = Math.PI / 6.5;
+
+      // Stop shaft cleanly inside the arrowhead base so round lineCap never bulges past the tip
+      const shaftEndX = sx2 - Math.cos(angle) * (headLen * 0.72);
+      const shaftEndY = sy2 - Math.sin(angle) * (headLen * 0.72);
+
+      ctx.lineWidth = shaftWidth;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(shaftEndX, shaftEndY);
+      ctx.stroke();
+
+      // Sleek notched dart arrowhead with crisp tip landing exactly on (sx2, sy2)
+      const leftX = sx2 - headLen * Math.cos(angle - spread);
+      const leftY = sy2 - headLen * Math.sin(angle - spread);
+      const rightX = sx2 - headLen * Math.cos(angle + spread);
+      const rightY = sy2 - headLen * Math.sin(angle + spread);
+      const notchX = sx2 - headLen * 0.76 * Math.cos(angle);
+      const notchY = sy2 - headLen * 0.76 * Math.sin(angle);
+
       ctx.beginPath();
       ctx.moveTo(sx2, sy2);
-      ctx.lineTo(sx2 - headLen * Math.cos(angle - spread), sy2 - headLen * Math.sin(angle - spread));
-      ctx.lineTo(sx2 - headLen * Math.cos(angle + spread), sy2 - headLen * Math.sin(angle + spread));
+      ctx.lineTo(leftX, leftY);
+      ctx.lineTo(notchX, notchY);
+      ctx.lineTo(rightX, rightY);
       ctx.closePath();
       ctx.fill();
+    } else {
+      ctx.lineWidth =
+        stroke.tool === "highlighter"
+          ? stroke.size * 2.4
+          : stroke.tool === "fine-pen"
+            ? Math.max(1.2, stroke.size * 0.58)
+            : stroke.size * 0.92;
+      ctx.lineCap = stroke.tool === "highlighter" ? "butt" : "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(sx2, sy2);
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -97,35 +211,48 @@ export function drawInkStroke(
     return;
   }
 
-  // Subtle tilt widening for pencil & highlighter on HP MPP tilt pens
-  const avgTilt = averageTiltMagnitude(pts);
-  const tiltBoost =
-    stroke.tool === "pencil" || stroke.tool === "highlighter"
-      ? 1 + Math.min(0.65, avgTilt / 80)
-      : 1;
-
   const isHighlighter = stroke.tool === "highlighter";
   const isPencil = stroke.tool === "pencil";
+  const isFinePen = stroke.tool === "fine-pen";
 
-  const outline = getStroke(
-    pts.map((p) => [p.x + ox, p.y + oy, p.pressure]),
-    {
-      size: (isHighlighter ? stroke.size * 3.6 : stroke.size) * tiltBoost,
-      thinning: isHighlighter ? 0.08 : isPencil ? 0.42 : 0.56,
-      smoothing: isHighlighter ? 0.45 : 0.62,
-      streamline: isHighlighter ? 0.55 : 0.48,
-      easing: (t) => t,
-      simulatePressure: false,
-      start: {
-        cap: true,
-        taper: isHighlighter ? 0 : stroke.size * 1.4,
-      },
-      end: {
-        cap: true,
-        taper: isHighlighter ? 0 : stroke.size * 1.8,
-      },
+  // Subtle tilt widening only for pencil & freehand highlighter
+  const avgTilt = averageTiltMagnitude(pts);
+  const tiltBoost = isPencil || isHighlighter ? 1 + Math.min(0.4, avgTilt / 95) : 1;
+
+  // Balanced pressure curve so HP Pen casual underlines are never overly thin hairlines
+  const mappedPoints = pts.map((p) => {
+    const calibratedPressure = isFinePen
+      ? Math.max(0.15, p.pressure)
+      : isHighlighter
+        ? 0.6
+        : 0.44 + p.pressure * 0.56;
+    return [p.x + ox, p.y + oy, calibratedPressure] as [number, number, number];
+  });
+
+  const baseSize = isHighlighter
+    ? stroke.size * 2.35
+    : isFinePen
+      ? Math.max(1.4, stroke.size * 0.58)
+      : isPencil
+        ? stroke.size * 0.92
+        : stroke.size * 1.05;
+
+  const outline = getStroke(mappedPoints, {
+    size: baseSize * tiltBoost,
+    thinning: isHighlighter ? 0.04 : isFinePen ? 0.5 : isPencil ? 0.36 : 0.32,
+    smoothing: isHighlighter ? 0.45 : 0.62,
+    streamline: isHighlighter ? 0.55 : 0.5,
+    easing: (t) => t,
+    simulatePressure: false,
+    start: {
+      cap: true,
+      taper: isHighlighter ? 0 : baseSize * 1.1,
     },
-  );
+    end: {
+      cap: true,
+      taper: isHighlighter ? 0 : baseSize * 1.35,
+    },
+  });
 
   const path = getSvgPathFromStroke(outline);
   ctx.fillStyle = stroke.color;
@@ -133,13 +260,14 @@ export function drawInkStroke(
   ctx.restore();
 }
 
-export function renderStrokeList(
+export function renderCommittedAnnotations(
   canvas: HTMLCanvasElement,
   strokes: InkStroke[],
+  highlights: TextHighlight[],
   frames: PageFrame[],
   camera: CameraState,
   theme: ThemeMode,
-  snapHaloWorld?: { x: number; y: number } | null,
+  pulsingHighlightId?: string | null,
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -168,18 +296,19 @@ export function renderStrokeList(
   );
 
   const framesById = new Map(frames.map((f) => [f.id, f]));
-  for (const stroke of strokes) {
-    drawInkStroke(ctx, stroke, framesById, theme);
+
+  // Draw line-aware word highlights first (underneath ink strokes)
+  for (const hl of highlights) {
+    // Only visually fill highlights that came from highlighter (pen underlines already have their ink stroke!)
+    if (hl.source === "mouse-highlight" || hl.linkedStrokeIds.length === 0) {
+      drawTextHighlight(ctx, hl, framesById, theme, hl.id === pulsingHighlightId);
+    } else if (hl.id === pulsingHighlightId) {
+      // Pulse ring when jumping to a pen-underlined passage from the Highlights drawer
+      drawTextHighlight(ctx, hl, framesById, theme, true);
+    }
   }
 
-  // Subtle tactile golden snap halo when QuickShape triggers
-  if (snapHaloWorld) {
-    ctx.save();
-    ctx.strokeStyle = theme === "light" ? "rgba(214, 146, 44, 0.9)" : "rgba(242, 184, 75, 0.92)";
-    ctx.lineWidth = 2 / camera.scale;
-    ctx.beginPath();
-    ctx.arc(snapHaloWorld.x, snapHaloWorld.y, 11 / camera.scale, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+  for (const stroke of strokes) {
+    drawInkStroke(ctx, stroke, framesById, theme);
   }
 }

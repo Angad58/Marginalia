@@ -33,7 +33,7 @@ export const SnappedShapeSchema = z.object({
 });
 export type SnappedShape = z.infer<typeof SnappedShapeSchema>;
 
-export const InkToolKindSchema = z.enum(["pen", "pencil", "highlighter"]);
+export const InkToolKindSchema = z.enum(["pen", "fine-pen", "pencil", "highlighter"]);
 export type InkToolKind = z.infer<typeof InkToolKindSchema>;
 
 export const InkStrokeSchema = z.object({

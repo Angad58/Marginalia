@@ -1,4 +1,4 @@
-import type { InkStroke, InkToolKind, PageFrame } from "@marginalia/shared";
+import type { InkStroke, InkToolKind, PageFrame, TextHighlight } from "@marginalia/shared";
 
 export type ActiveTool = InkToolKind | "arrow" | "eraser" | "hand";
 export type DockEdge = "bottom" | "left" | "right";
@@ -31,13 +31,24 @@ export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#9CC9F8", label: "Sky Wash" },
 ];
 
-export interface HistoryState {
-  past: InkStroke[][];
-  present: InkStroke[];
-  future: InkStroke[][];
+export interface AnnotationSnapshot {
+  strokes: InkStroke[];
+  highlights: TextHighlight[];
 }
 
-export function pushHistory(history: HistoryState, next: InkStroke[]): HistoryState {
+export interface HistoryState {
+  past: AnnotationSnapshot[];
+  present: AnnotationSnapshot;
+  future: AnnotationSnapshot[];
+}
+
+export function createEmptyHistory(
+  initial: AnnotationSnapshot = { strokes: [], highlights: [] },
+): HistoryState {
+  return { past: [], present: initial, future: [] };
+}
+
+export function pushHistory(history: HistoryState, next: AnnotationSnapshot): HistoryState {
   const past = [...history.past.slice(-59), history.present];
   return { past, present: next, future: [] };
 }
