@@ -643,7 +643,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
     }
 
-    // 3. MOUSE PAN / ERASER
+    // 3. MOUSE PAN / ERASER / NATIVE TEXT SELECTION
     if (e.pointerType === "mouse") {
       if (e.button === 1 || spacePressed || activeTool === "hand") {
         el.setPointerCapture(e.pointerId);
@@ -652,6 +652,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         return;
       }
       if (e.button !== 0) return;
+      if (activeTool === "select") {
+        // Let mouse select and copy text natively inside Demo pages, PDFs, and Clipped Webpages
+        return;
+      }
       if (activeTool === "eraser") {
         el.setPointerCapture(e.pointerId);
         eraserRef.current = {
@@ -1040,15 +1044,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     backgroundPosition: `${camera.x % gridStep}px ${camera.y % gridStep}px`,
   };
 
+  const isSelectMode = activeTool === "select" && !spacePressed;
+
   const cursorMode = isPanning
     ? "grabbing"
     : spacePressed || activeTool === "hand"
       ? "grab"
-      : activeTool === "eraser"
-        ? "eraser"
-        : activeTool === "callout" || activeTool === "sticky"
-          ? "place"
-          : "draw";
+      : activeTool === "select"
+        ? "select"
+        : activeTool === "eraser"
+          ? "eraser"
+          : activeTool === "callout" || activeTool === "sticky"
+            ? "place"
+            : "draw";
 
   const isFrameVisible = (frame: PageFrame): boolean => {
     const top = frame.y * camera.scale + camera.y;
@@ -1108,7 +1116,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 if (node) pageElRefs.current.set(frame.id, node);
                 else pageElRefs.current.delete(frame.id);
               }}
-              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""}`}
+              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isSelectMode ? "paper-frame--selectable" : ""}`}
               style={{
                 left: screenLeft,
                 top: screenTop,
@@ -1136,8 +1144,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   pageNumber={frame.index + 1}
                   pageId={frame.id}
                   baseScale={pdfPageBaseScales[frame.id] ?? 1.25}
+                  frameWidth={frame.width}
+                  frameHeight={frame.height}
+                  zoomScale={camera.scale}
                   renderZoom={pdfRenderZoom}
                   isVisible={visible}
+                  selectable={isSelectMode}
                   onWordSpansExtracted={handlePdfWordsExtracted}
                 />
               ) : docSource === "web" && snapshotHtml ? (
@@ -1147,6 +1159,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   frozenWidth={frame.width}
                   frameHeight={frame.height}
                   zoomScale={camera.scale}
+                  selectable={isSelectMode}
                   onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
                   onWordSpansExtracted={handlePdfWordsExtracted}
                 />
@@ -1156,6 +1169,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     width: frame.width,
                     height: frame.height,
                     zoom: camera.scale,
+                    userSelect: isSelectMode ? "text" : "none",
                   }}
                 >
                   <DemoPageContent pageIndex={frame.index} />

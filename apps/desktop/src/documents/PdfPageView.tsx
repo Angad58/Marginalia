@@ -8,8 +8,12 @@ interface PdfPageViewProps {
   pageNumber: number; // 1-based
   pageId: string;
   baseScale: number;
+  frameWidth: number;
+  frameHeight: number;
+  zoomScale: number;
   renderZoom: number;
   isVisible: boolean;
+  selectable: boolean;
   onWordSpansExtracted: (pageId: string, spans: TextWordSpan[]) => void;
 }
 
@@ -18,15 +22,19 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   pageNumber,
   pageId,
   baseScale,
+  frameWidth,
+  frameHeight,
+  zoomScale,
   renderZoom,
   isVisible,
+  selectable,
   onWordSpansExtracted,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const extractedRef = useRef(false);
   const [rendered, setRendered] = useState(false);
+  const [wordSpans, setWordSpans] = useState<TextWordSpan[]>([]);
 
-  // Extract word-level geometry once per page when it first approaches the viewport
   useEffect(() => {
     if (!isVisible || extractedRef.current) return;
     let cancelled = false;
@@ -37,6 +45,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       .then((spans) => {
         if (!cancelled) {
           extractedRef.current = true;
+          setWordSpans(spans);
           onWordSpansExtracted(pageId, spans);
         }
       })
@@ -49,7 +58,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     };
   }, [baseScale, isVisible, onWordSpansExtracted, pageId, pageNumber, pdf]);
 
-  // Render crisp high-DPI PDF canvas dynamically matched to the current zoom level
   useEffect(() => {
     if (!isVisible) return;
     const canvas = canvasRef.current;
@@ -59,7 +67,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     let renderTask: RenderTask | null = null;
 
     const dpr = window.devicePixelRatio || 1;
-    // Scale dynamically up to 4.5x effective resolution so 250%–350% zoom stays print-sharp!
     const effectiveScale = baseScale * Math.min(4.5, Math.max(1.6, renderZoom * dpr));
 
     pdf
@@ -70,7 +77,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
 
-        // Render offscreen first so page never flashes blank during zoom re-rasterization
         const offscreen = document.createElement("canvas");
         offscreen.width = Math.ceil(viewport.width);
         offscreen.height = Math.ceil(viewport.height);
@@ -108,6 +114,33 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   return (
     <>
       <canvas ref={canvasRef} className="pdf-page-canvas" />
+      {selectable && wordSpans.length > 0 && (
+        <div
+          className="pdf-selectable-text-layer"
+          style={{
+            width: frameWidth,
+            height: frameHeight,
+            zoom: zoomScale,
+          }}
+        >
+          {wordSpans.map((w) => (
+            <span
+              key={w.index}
+              className="pdf-selectable-word"
+              style={{
+                left: w.rect.x,
+                top: w.rect.y,
+                width: w.rect.width,
+                height: w.rect.height,
+                fontSize: Math.max(8, w.rect.height * 0.86),
+                lineHeight: `${w.rect.height}px`,
+              }}
+            >
+              {w.text}{" "}
+            </span>
+          ))}
+        </div>
+      )}
       {!rendered && <div className="pdf-page-placeholder">Rendering page {pageNumber}…</div>}
     </>
   );

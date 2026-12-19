@@ -1315,3 +1315,39 @@ body,
   border-color: var(--accent);
   transform: translateY(-1px);
 }
+
+/* Native Mouse Text Selection Mode (Select Tool V) */
+.canvas-viewport[data-cursor="select"] {
+  cursor: default;
+}
+
+.paper-frame--selectable {
+  pointer-events: auto;
+  user-select: text;
+  cursor: text;
+}
+
+.paper-frame--selectable * {
+  user-select: text;
+}
+
+.pdf-selectable-text-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  user-select: text;
+  overflow: hidden;
+}
+
+.pdf-selectable-word {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  user-select: text;
+}
+
+.pdf-selectable-word::selection {
+  background: rgba(56, 132, 244, 0.28);
+  color: transparent;
+}

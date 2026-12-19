@@ -98,6 +98,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           type: "MARGINALIA_CAPTURE",
           captureMode: msg.captureMode,
           stripClutter: msg.stripClutter,
+          expandDropdowns: msg.expandDropdowns !== false,
         });
 
         if (!captured?.ok || !captured.payload) {

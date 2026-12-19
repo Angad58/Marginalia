@@ -338,7 +338,8 @@ export function App() {
   const handleIncomingHtmlClip = useCallback((payload: ClipPayload) => {
     const docId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const now = new Date().toISOString();
-    const frozenWidth = Math.max(680, Math.min(1200, Math.round(payload.frozenWidth || 920)));
+    // Preserve full rendered viewport width (up to 2400px) so wide Chrome layouts never clip on the right
+    const frozenWidth = Math.max(680, Math.min(2400, Math.round(payload.frozenWidth || 960)));
     const initialFrames: PageFrame[] = [
       {
         id: `${docId}-p1`,
@@ -885,7 +886,7 @@ export function App() {
           setActiveTool("eraser");
           break;
         case "v":
-          setActiveTool("hand");
+          setActiveTool("select");
           break;
         case "l":
           setDrawerOpen((v) => !v);

@@ -10,6 +10,7 @@ import type { ThemeAppearance, ThemeFamilyId } from "../styles/themes";
 
 export type PencilMode = "thin" | "graphite";
 export type ActiveTool =
+  | "select"
   | "pencil-tool"
   | "highlighter"
   | "arrow"

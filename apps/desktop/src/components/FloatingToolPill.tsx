@@ -6,6 +6,7 @@ import {
   GripVertical,
   Highlighter,
   MessageSquarePlus,
+  MousePointer2,
   Pencil,
   Redo2,
   SlidersHorizontal,
@@ -191,6 +192,17 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       >
         <GripVertical size={15} />
       </div>
+
+      {/* Native Text Selection tool (Mouse selects & copies text; HP Pen still writes immediately) */}
+      <button
+        type="button"
+        className={`tool-btn ${activeTool === "select" ? "tool-btn--active" : ""}`}
+        title="Select & Copy Text (V) — HP Pen still writes immediately"
+        aria-pressed={activeTool === "select"}
+        onClick={() => selectToolAndClose("select")}
+      >
+        <MousePointer2 size={17} />
+      </button>
 
       {/* Single unified Pencil button (hover, right-click, or hold with HP pen to switch Thin vs Graphite) */}
       <div

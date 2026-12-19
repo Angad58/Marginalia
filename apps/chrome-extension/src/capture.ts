@@ -5,6 +5,7 @@ import type { ClipPayload } from "@marginalia/shared";
 export interface CaptureOptions {
   captureMode: "exact" | "clean-paper";
   stripClutter: boolean;
+  expandDropdowns: boolean;
 }
 
 const CONSERVATIVE_CLUTTER_SELECTORS = [
@@ -22,6 +23,9 @@ const CONSERVATIVE_CLUTTER_SELECTORS = [
   "[class*='newsletter-popup' i]",
   "[class*='subscribe-modal' i]",
 ];
+
+const NAV_CHROME_SELECTOR =
+  "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar']";
 
 function absolutizeUrl(raw: string, baseHref: string): string {
   try {
@@ -45,7 +49,6 @@ function collectStylesheetText(doc: Document): { inlineCss: string; externalLink
       }
       if (text.trim()) chunks.push(text);
     } catch {
-      // Cross-origin stylesheet — keep its absolute <link> href so WebView2 loads it cleanly
       if (sheet.href) {
         externalLinks.push(sheet.href);
       }
@@ -55,9 +58,290 @@ function collectStylesheetText(doc: Document): { inlineCss: string; externalLink
   return { inlineCss: chunks.join("\n"), externalLinks };
 }
 
-function inlineLoadedImages(root: Document, liveDoc: Document): void {
-  const liveImgs = Array.from(liveDoc.querySelectorAll("img"));
-  const clonedImgs = Array.from(root.querySelectorAll("img"));
+function isLiveElementVisible(el: Element, win: Window): boolean {
+  if (!(el instanceof HTMLElement || el instanceof SVGElement)) return true;
+  if (el.hasAttribute("hidden")) return false;
+  if (el.getAttribute("aria-hidden") === "true") return false;
+
+  const style = win.getComputedStyle(el);
+  if (
+    style.display === "none" ||
+    style.visibility === "hidden" ||
+    (style.opacity !== "" && Number(style.opacity) === 0)
+  ) {
+    return false;
+  }
+
+  const rect = el.getBoundingClientRect();
+  // Allow containers with display: contents (zero rect themselves but visible children)
+  if (style.display !== "contents" && rect.width === 0 && rect.height === 0) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Finds the true active visible reading container on modern SPAs & articles.
+ * Evaluates live rendered geometry so hidden background tabs, collapsed sidebars,
+ * and navigation rails are never mistaken for the article the user is reading.
+ */
+export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLElement {
+  const body = doc.body;
+  if (!body) return doc.documentElement;
+
+  const vw = Math.max(win.innerWidth || 1200, doc.documentElement.clientWidth || 1200);
+  const candidates = new Set<HTMLElement>();
+
+  // Gather semantic and structural content containers
+  const selectors = [
+    "article",
+    "main",
+    "[role='main']",
+    "[class*='article' i]",
+    "[class*='content' i]",
+    "[class*='lesson' i]",
+    "[class*='reader' i]",
+    "[class*='prose' i]",
+    "[class*='markdown' i]",
+    "section",
+    "div",
+  ];
+
+  for (const sel of selectors) {
+    for (const el of Array.from(doc.querySelectorAll<HTMLElement>(sel))) {
+      if (el === body || el === doc.documentElement) continue;
+      if (!isLiveElementVisible(el, win)) continue;
+      if (el.closest(NAV_CHROME_SELECTOR)) continue;
+
+      const rect = el.getBoundingClientRect();
+      // Must be wide enough to be reading content (reject narrow sidebars/icon rails)
+      if (rect.width < Math.min(340, vw * 0.32)) continue;
+      if (rect.height < 140) continue;
+
+      const pCount = el.querySelectorAll("p, h1, h2, h3, blockquote, li").length;
+      if (pCount >= 3) {
+        candidates.add(el);
+      }
+    }
+  }
+
+  if (candidates.size === 0) return body;
+
+  let bestEl: HTMLElement = body;
+  let bestScore = -1;
+
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+
+    // Measure ONLY visible paragraph/heading text inside this candidate
+    let visibleProseChars = 0;
+    let visibleLinkChars = 0;
+    let headingBonus = 0;
+
+    const proseNodes = el.querySelectorAll("p, blockquote, pre, h1, h2, h3, li");
+    for (const node of Array.from(proseNodes)) {
+      if (!isLiveElementVisible(node, win)) continue;
+      if (node.closest(NAV_CHROME_SELECTOR)) continue;
+      const textLen = (node.textContent || "").trim().length;
+      if (textLen === 0) continue;
+
+      if (node.tagName === "H1" || node.tagName === "H2") {
+        headingBonus += 120;
+      }
+      if (node.tagName === "P" || node.tagName === "BLOCKQUOTE") {
+        visibleProseChars += textLen * 1.4;
+      } else if (node.tagName === "LI") {
+        // Sidebars are mostly short linked <li> items; weight list items lower than paragraphs
+        visibleProseChars += textLen * 0.45;
+      } else {
+        visibleProseChars += textLen;
+      }
+    }
+
+    for (const a of Array.from(el.querySelectorAll("a"))) {
+      if (!isLiveElementVisible(a, win)) continue;
+      visibleLinkChars += (a.textContent || "").trim().length;
+    }
+
+    if (visibleProseChars < 120) continue;
+
+    // Link density penalty: navigation sidebars & course outlines have high link ratio
+    const linkDensity = visibleLinkChars / Math.max(1, visibleProseChars);
+    const linkFactor = Math.max(0.15, 1 - linkDensity * 0.85);
+
+    // Prefer containers closer to the horizontal center/right of the screen (away from left nav rail)
+    const centerX = rect.left + rect.width / 2;
+    const centeredBonus = centerX > vw * 0.28 && centerX < vw * 0.88 ? 1.2 : 0.85;
+
+    // Prefer tighter focused reading container over whole-page wrappers that also include sidebars
+    const containsNav = el.querySelector(NAV_CHROME_SELECTOR) ? 0.55 : 1.0;
+    const widthFocusBonus = rect.width <= vw * 0.82 ? 1.18 : 0.9;
+
+    // Bonus if the element is currently visible in the user's viewport
+    const inViewport = rect.bottom > 40 && rect.top < (win.innerHeight || 900) ? 1.25 : 0.7;
+
+    // Semantic bonus for <article> / <main>
+    const tagBonus = el.tagName === "ARTICLE" ? 1.25 : el.tagName === "MAIN" ? 1.15 : 1.0;
+
+    const score =
+      (visibleProseChars + headingBonus) *
+      linkFactor *
+      centeredBonus *
+      containsNav *
+      widthFocusBonus *
+      inViewport *
+      tagBonus;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestEl = el;
+    }
+  }
+
+  return bestEl;
+}
+
+/**
+ * Extracts the true visible article heading (avoiding stale SPA <title> tags like "Dashboard | ...").
+ */
+export function extractVisibleTitle(root: HTMLElement, doc: Document, win: Window): string {
+  for (const tag of ["h1", "h2", "[role='heading']"]) {
+    for (const heading of Array.from(root.querySelectorAll<HTMLElement>(tag))) {
+      if (!isLiveElementVisible(heading, win)) continue;
+      if (heading.closest(NAV_CHROME_SELECTOR)) continue;
+      const text = (heading.textContent || "").trim().replace(/\s+/g, " ");
+      if (text.length >= 3 && text.length <= 160) {
+        return text;
+      }
+    }
+  }
+  return (doc.title || "Clipped Article").trim();
+}
+
+/**
+ * Collects DOM elements that are collapsible dropdowns/accordions whose trigger IS visible
+ * inside the active article, so they can be expanded cleanly into the snapshot while
+ * truly unrelated hidden SPA routes/tabs stay excluded.
+ */
+function markLiveDomMetadata(
+  liveRoot: Element,
+  win: Window,
+  expandDropdowns: boolean,
+): { cleanup: () => void; expandedTriggerButtons: HTMLElement[] } {
+  const touched: Array<{ el: Element; attr: string }> = [];
+  const expandedTriggerButtons: HTMLElement[] = [];
+
+  const mark = (el: Element, attr: string, val = "1") => {
+    el.setAttribute(attr, val);
+    touched.push({ el, attr });
+  };
+
+  // 1. Identify expandable accordion panels linked to VISIBLE triggers inside the active root
+  const allowedExpandedPanels = new Set<Element>();
+  if (expandDropdowns) {
+    // Open native <details> inside visible areas
+    for (const det of Array.from(liveRoot.querySelectorAll("details"))) {
+      if (isLiveElementVisible(det, win)) {
+        mark(det, "data-mg-open-details");
+        allowedExpandedPanels.add(det);
+        for (const child of Array.from(det.querySelectorAll("*"))) {
+          allowedExpandedPanels.add(child);
+        }
+      }
+    }
+
+    // Check aria-expanded="false" buttons inside visible content
+    for (const trigger of Array.from(
+      liveRoot.querySelectorAll<HTMLElement>("[aria-expanded='false']"),
+    )) {
+      if (!isLiveElementVisible(trigger, win)) continue;
+      if (trigger.closest(NAV_CHROME_SELECTOR)) continue;
+
+      const controlsId = trigger.getAttribute("aria-controls");
+      const panel = controlsId ? liveRoot.ownerDocument.getElementById(controlsId) : null;
+      if (panel && liveRoot.contains(panel)) {
+        mark(panel, "data-mg-expand-panel");
+        allowedExpandedPanels.add(panel);
+        for (const child of Array.from(panel.querySelectorAll("*"))) {
+          allowedExpandedPanels.add(child);
+        }
+      } else {
+        // React/SPA accordions that only mount children when clicked:
+        // temporarily click to reveal if it looks like an in-article disclosure (not a nav link/form)
+        const role = trigger.getAttribute("role");
+        const isSafeToggle =
+          (trigger.tagName === "BUTTON" || role === "button") &&
+          !trigger.closest("form") &&
+          trigger.getAttribute("type") !== "submit";
+        if (isSafeToggle) {
+          try {
+            trigger.click();
+            expandedTriggerButtons.push(trigger);
+          } catch {
+            // Safe ignore
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Walk live DOM to mark hidden nodes, inner scroll containers, and fixed overlays
+  const all = [liveRoot, ...Array.from(liveRoot.querySelectorAll("*"))];
+  for (const el of all) {
+    if (!(el instanceof HTMLElement)) continue;
+
+    if (!allowedExpandedPanels.has(el) && !isLiveElementVisible(el, win)) {
+      mark(el, "data-mg-hidden");
+      continue;
+    }
+
+    const style = win.getComputedStyle(el);
+
+    // Mark floating fixed overlays (e.g., audio players, chat widgets) that overlap reading text
+    if (style.position === "fixed") {
+      mark(el, "data-mg-fixed");
+    }
+
+    // Mark inner scroll traps (e.g., height: 100vh; overflow-y: auto) so Exact Snapshot expands fully!
+    const overflowsY =
+      (style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowY === "hidden") &&
+      el.scrollHeight > el.clientHeight + 24;
+    const isViewportLocked =
+      style.height.endsWith("px") &&
+      Math.abs(parseFloat(style.height) - (win.innerHeight || 900)) < 90 &&
+      el.scrollHeight > el.clientHeight + 16;
+
+    if (overflowsY || isViewportLocked) {
+      // Unlock the scrolling container AND every ancestor up to <body> (e.g. Tailwind `h-screen overflow-hidden` flex shells)
+      let curr: HTMLElement | null = el;
+      while (curr && curr !== liveRoot.ownerDocument.documentElement) {
+        mark(curr, "data-mg-unlock-scroll");
+        curr = curr.parentElement;
+      }
+    }
+  }
+
+  return {
+    expandedTriggerButtons,
+    cleanup: () => {
+      for (const { el, attr } of touched) {
+        el.removeAttribute(attr);
+      }
+      // Re-collapse any live accordion buttons we temporarily opened for capture
+      for (const btn of expandedTriggerButtons) {
+        try {
+          btn.click();
+        } catch {
+          // Safe ignore
+        }
+      }
+    },
+  };
+}
+
+function inlineLoadedImages(clonedRoot: ParentNode, liveRoot: ParentNode, liveDoc: Document): void {
+  const liveImgs = Array.from(liveRoot.querySelectorAll("img"));
+  const clonedImgs = Array.from(clonedRoot.querySelectorAll("img"));
   const baseHref = liveDoc.location.href;
 
   let inlinedBytes = 0;
@@ -78,7 +362,6 @@ function inlineLoadedImages(root: Document, liveDoc: Document): void {
       continue;
     }
 
-    // Inline small/medium accessible images so offline reading works cleanly
     try {
       const w = Math.min(live.naturalWidth, 1400);
       const scale = w / live.naturalWidth;
@@ -95,7 +378,7 @@ function inlineLoadedImages(root: Document, liveDoc: Document): void {
         inlinedBytes += dataUrl.length;
       }
     } catch {
-      // Tainted cross-origin canvas — absolute URL already preserved above
+      // Cross-origin image retains its absolute src URL
     }
   }
 }
@@ -120,39 +403,125 @@ function applyClutterStrip(root: ParentNode): void {
         el.remove();
       }
     } catch {
-      // Ignore unsupported selector edge cases
+      // Safe ignore
     }
   }
 }
 
-function buildCleanPaperHtml(doc: Document, stripClutter: boolean): { title: string; html: string } {
-  const clone = doc.cloneNode(true) as Document;
-  if (stripClutter) applyClutterStrip(clone);
-  stripScriptsAndUnsafeAttrs(clone);
+function applyCloneCleanup(clone: Element, removeFixed: boolean): void {
+  // Remove nodes that were truly hidden on the live page (prevents leaking offscreen SPA routes!)
+  for (const hidden of Array.from(clone.querySelectorAll("[data-mg-hidden]"))) {
+    hidden.remove();
+  }
 
-  const reader = new Readability(clone);
-  const parsed = reader.parse();
-  const title = (parsed?.title || doc.title || "Clipped Article").trim();
-  const rawBody = parsed?.content || clone.body?.innerHTML || "";
-  const safeBody = DOMPurify.sanitize(rawBody, {
+  // Open native <details> and reveal allowed in-article accordion panels
+  for (const det of Array.from(clone.querySelectorAll("details[data-mg-open-details]"))) {
+    det.setAttribute("open", "true");
+    det.removeAttribute("data-mg-open-details");
+  }
+  for (const panel of Array.from(clone.querySelectorAll<HTMLElement>("[data-mg-expand-panel]"))) {
+    panel.removeAttribute("hidden");
+    panel.removeAttribute("aria-hidden");
+    panel.style.display = "block";
+    panel.style.visibility = "visible";
+    panel.style.maxHeight = "none";
+    panel.style.height = "auto";
+    panel.style.opacity = "1";
+    panel.removeAttribute("data-mg-expand-panel");
+  }
+
+  // Unlock inner scroll traps and their ancestor shells so full vertical height renders seamlessly!
+  for (const scroller of Array.from(
+    clone.querySelectorAll<HTMLElement>("[data-mg-unlock-scroll]"),
+  )) {
+    scroller.style.setProperty("height", "auto", "important");
+    scroller.style.setProperty("min-height", "0", "important");
+    scroller.style.setProperty("max-height", "none", "important");
+    scroller.style.setProperty("overflow", "visible", "important");
+    scroller.style.setProperty("overflow-y", "visible", "important");
+  }
+
+  if (removeFixed) {
+    for (const fixed of Array.from(clone.querySelectorAll("[data-mg-fixed]"))) {
+      fixed.remove();
+    }
+  }
+}
+
+async function buildCleanPaperHtml(
+  doc: Document,
+  win: Window,
+  options: CaptureOptions,
+): Promise<{ title: string; html: string }> {
+  const activeRoot = findActiveVisibleArticleRoot(doc, win);
+  const visibleTitle = extractVisibleTitle(activeRoot, doc, win);
+
+  const meta = markLiveDomMetadata(activeRoot, win, options.expandDropdowns);
+  let clonedArticle: HTMLElement;
+  try {
+    // Allow React/Vue/Svelte accordions triggered by click() to flush into the DOM before cloning
+    if (meta.expandedTriggerButtons.length > 0) {
+      await new Promise((resolve) => win.setTimeout(resolve, 120));
+    }
+    clonedArticle = activeRoot.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(clonedArticle, activeRoot, doc);
+  } finally {
+    meta.cleanup();
+  }
+
+  applyCloneCleanup(clonedArticle, true);
+  if (options.stripClutter) applyClutterStrip(clonedArticle);
+  stripScriptsAndUnsafeAttrs(clonedArticle);
+
+  // Strip nested navigation rails / toolbars / course outlines inside the container
+  for (const chrome of Array.from(clonedArticle.querySelectorAll(NAV_CHROME_SELECTOR))) {
+    chrome.remove();
+  }
+
+  // Absolutize hyperlinks
+  const baseHref = doc.location.href;
+  for (const a of Array.from(clonedArticle.querySelectorAll("a[href]"))) {
+    const href = a.getAttribute("href");
+    if (href) a.setAttribute("href", absolutizeUrl(href, baseHref));
+  }
+
+  // If the visible root is still the full <body>, run Readability strictly on this pre-pruned visible clone
+  let rawBodyHtml = clonedArticle.innerHTML;
+  if (activeRoot === doc.body) {
+    const tempDoc = doc.implementation.createHTMLDocument(visibleTitle);
+    tempDoc.body.innerHTML = clonedArticle.innerHTML;
+    const parsed = new Readability(tempDoc).parse();
+    if (parsed?.content && parsed.textContent && parsed.textContent.trim().length > 120) {
+      rawBodyHtml = parsed.content;
+    }
+  }
+
+  const safeBody = DOMPurify.sanitize(rawBodyHtml, {
     USE_PROFILES: { html: true },
+    ADD_TAGS: ["details", "summary"],
+    ADD_ATTR: ["open", "target"],
   });
 
-  const byline = parsed?.byline ? `<p class="mg-byline">${DOMPurify.sanitize(parsed.byline)}</p>` : "";
   const host = (() => {
     try {
-      return new URL(doc.location.href).hostname.replace(/^www\./, "");
+      return new URL(baseHref).hostname.replace(/^www\./, "");
     } catch {
       return "";
     }
   })();
 
+  // Avoid duplicating the H1 if the extracted article body already starts with the exact same heading
+  const startsWithSameH1 = new RegExp(
+    `<h1[^>]*>\\s*${visibleTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*<\\/h1>`,
+    "i",
+  ).test(safeBody.slice(0, 600));
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<base href="${doc.location.href}" />
-<title>${DOMPurify.sanitize(title)}</title>
+<base href="${baseHref.replace(/"/g, "&quot;")}" />
+<title>${DOMPurify.sanitize(visibleTitle)}</title>
 <style>
   html, body {
     margin: 0;
@@ -161,12 +530,13 @@ function buildCleanPaperHtml(doc: Document, stripClutter: boolean): { title: str
     color: #1f2328;
     font-family: Georgia, Cambria, "Times New Roman", serif;
     font-size: 17.5px;
-    line-height: 1.8;
+    line-height: 1.82;
+    user-select: text;
   }
   .mg-paper {
-    max-width: 640px;
+    max-width: 650px;
     margin: 0 auto;
-    padding: 64px 58px 72px;
+    padding: 60px 56px 76px;
   }
   .mg-kicker {
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
@@ -180,19 +550,15 @@ function buildCleanPaperHtml(doc: Document, stripClutter: boolean): { title: str
   h1.mg-title {
     font-size: 30px;
     line-height: 1.24;
-    margin: 0 0 10px;
+    margin: 0 0 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid rgba(78, 66, 48, 0.14);
     color: #1f2328;
   }
-  .mg-byline {
-    font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
-    font-size: 13px;
-    color: #6b655c;
-    margin: 0 0 28px;
-    padding-bottom: 18px;
-    border-bottom: 1px solid rgba(78, 66, 48, 0.14);
-  }
   p { margin: 0 0 18px; }
-  h2, h3, h4 { margin: 28px 0 12px; line-height: 1.35; }
+  h1, h2, h3, h4 { margin: 28px 0 12px; line-height: 1.35; color: #1f2328; }
+  ul, ol { margin: 0 0 18px; padding-left: 24px; }
+  li { margin-bottom: 6px; }
   img { max-width: 100%; height: auto; border-radius: 6px; margin: 16px 0; display: block; }
   blockquote {
     margin: 20px 0;
@@ -200,6 +566,20 @@ function buildCleanPaperHtml(doc: Document, stripClutter: boolean): { title: str
     border-left: 3px solid #b84430;
     background: rgba(184, 68, 48, 0.08);
     font-style: italic;
+  }
+  details {
+    margin: 18px 0;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: #f5f2ea;
+    border: 1px solid rgba(78, 66, 48, 0.14);
+  }
+  summary {
+    font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 8px;
+    color: #46413a;
   }
   pre, code {
     font-family: "Cascadia Code", Consolas, monospace;
@@ -212,49 +592,74 @@ function buildCleanPaperHtml(doc: Document, stripClutter: boolean): { title: str
     overflow-x: auto;
   }
   a { color: #2457a6; text-decoration: underline; }
+  button {
+    font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-size: 13px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: inherit;
+    text-align: left;
+  }
 </style>
 </head>
 <body>
   <article class="mg-paper">
     <div class="mg-kicker">${DOMPurify.sanitize(host || "Clipped Article")}</div>
-    <h1 class="mg-title">${DOMPurify.sanitize(title)}</h1>
-    ${byline}
+    ${startsWithSameH1 ? "" : `<h1 class="mg-title">${DOMPurify.sanitize(visibleTitle)}</h1>`}
     <div class="mg-article-body">${safeBody}</div>
   </article>
 </body>
 </html>`;
 
-  return { title, html };
+  return { title: visibleTitle, html };
 }
 
-function buildExactVisualHtml(
+async function buildExactVisualHtml(
   doc: Document,
-  stripClutter: boolean,
-): { title: string; html: string; frozenWidth: number } {
-  const frozenWidth = Math.max(760, Math.min(1200, Math.round(doc.documentElement.clientWidth || 980)));
-  const title = (doc.title || "Clipped Webpage").trim();
+  win: Window,
+  options: CaptureOptions,
+): Promise<{ title: string; html: string; frozenWidth: number }> {
+  // Capture the TRUE full rendered width of the user's Chrome tab (never artificially cut off at 1200px!)
+  const realViewportWidth = Math.round(
+    Math.max(doc.documentElement.clientWidth || 0, win.innerWidth || 0, 1024),
+  );
+  const frozenWidth = Math.min(2400, realViewportWidth);
+
+  const activeRoot = findActiveVisibleArticleRoot(doc, win);
+  const title = extractVisibleTitle(activeRoot, doc, win);
   const baseHref = doc.location.href;
 
-  const clone = doc.cloneNode(true) as Document;
-  if (stripClutter) applyClutterStrip(clone);
-  inlineLoadedImages(clone, doc);
-  stripScriptsAndUnsafeAttrs(clone);
+  const meta = markLiveDomMetadata(doc.body, win, options.expandDropdowns);
+  let clonedBody: HTMLElement;
+  try {
+    if (meta.expandedTriggerButtons.length > 0) {
+      await new Promise((resolve) => win.setTimeout(resolve, 120));
+    }
+    clonedBody = doc.body.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(clonedBody, doc.body, doc);
+  } finally {
+    meta.cleanup();
+  }
 
-  // Absolutize hyperlinks
-  for (const a of Array.from(clone.querySelectorAll("a[href]"))) {
+  // Keep layout intact, unlock 100vh inner scroll traps, expand dropdowns, remove floating fixed overlays
+  applyCloneCleanup(clonedBody, true);
+  if (options.stripClutter) applyClutterStrip(clonedBody);
+  stripScriptsAndUnsafeAttrs(clonedBody);
+
+  for (const a of Array.from(clonedBody.querySelectorAll("a[href]"))) {
     const href = a.getAttribute("href");
     if (href) a.setAttribute("href", absolutizeUrl(href, baseHref));
   }
 
   const { inlineCss, externalLinks } = collectStylesheetText(doc);
-  const bodyComputed = window.getComputedStyle(doc.body);
-  const htmlComputed = window.getComputedStyle(doc.documentElement);
+  const bodyComputed = win.getComputedStyle(doc.body);
+  const htmlComputed = win.getComputedStyle(doc.documentElement);
 
   const linkTags = externalLinks
     .map((href) => `<link rel="stylesheet" href="${href.replace(/"/g, "&quot;")}" />`)
     .join("\n");
 
-  // Preserve exact Chrome visual look, dark/light background, and custom fonts while disabling scroll traps
   const freezeOverrides = `
     html, body {
       width: ${frozenWidth}px !important;
@@ -262,20 +667,30 @@ function buildExactVisualHtml(
       max-width: ${frozenWidth}px !important;
       height: auto !important;
       min-height: auto !important;
+      max-height: none !important;
       overflow: visible !important;
       background-color: ${bodyComputed.backgroundColor && bodyComputed.backgroundColor !== "rgba(0, 0, 0, 0)" ? bodyComputed.backgroundColor : htmlComputed.backgroundColor || "#ffffff"};
       color: ${bodyComputed.color || "#1f2328"};
       font-family: ${bodyComputed.fontFamily};
+      user-select: text !important;
     }
-    [style*="position: fixed"], [style*="position:fixed"] {
-      position: static !important;
+    [data-mg-unlock-scroll] {
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      overflow-y: visible !important;
+    }
+    * {
+      scroll-behavior: auto !important;
     }
   `;
 
-  const bodyHtml = clone.body ? clone.body.innerHTML : "";
-  const bodyClass = clone.body?.className ? ` class="${clone.body.className.replace(/"/g, "&quot;")}"` : "";
-  const htmlClass = clone.documentElement?.className
-    ? ` class="${clone.documentElement.className.replace(/"/g, "&quot;")}"`
+  const bodyClass = clonedBody.className
+    ? ` class="${clonedBody.className.replace(/"/g, "&quot;")}"`
+    : "";
+  const htmlClass = doc.documentElement?.className
+    ? ` class="${doc.documentElement.className.replace(/"/g, "&quot;")}"`
     : "";
 
   const html = `<!doctype html>
@@ -288,27 +703,27 @@ ${linkTags}
 <style>${inlineCss}</style>
 <style>${freezeOverrides}</style>
 </head>
-<body${bodyClass}>${bodyHtml}</body>
+<body${bodyClass}>${clonedBody.innerHTML}</body>
 </html>`;
 
   return { title, html, frozenWidth };
 }
 
-export function captureCurrentPage(options: CaptureOptions): ClipPayload {
+export async function captureCurrentPage(options: CaptureOptions): Promise<ClipPayload> {
   if (options.captureMode === "clean-paper") {
-    const { title, html } = buildCleanPaperHtml(document, options.stripClutter);
+    const { title, html } = await buildCleanPaperHtml(document, window, options);
     return {
       title,
       sourceUrl: document.location.href,
       captureMode: "clean-paper",
       clutterStripped: options.stripClutter,
-      frozenWidth: 760,
+      frozenWidth: 780,
       html,
       assets: {},
     };
   }
 
-  const { title, html, frozenWidth } = buildExactVisualHtml(document, options.stripClutter);
+  const { title, html, frozenWidth } = await buildExactVisualHtml(document, window, options);
   return {
     title,
     sourceUrl: document.location.href,

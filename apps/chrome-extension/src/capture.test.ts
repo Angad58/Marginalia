@@ -1,0 +1,101 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { captureCurrentPage } from "./capture";
+
+function mockRect(el: Element, rect: Partial<DOMRect>) {
+  el.getBoundingClientRect = () =>
+    ({
+      x: rect.left ?? 0,
+      y: rect.top ?? 0,
+      left: rect.left ?? 0,
+      top: rect.top ?? 0,
+      width: rect.width ?? 0,
+      height: rect.height ?? 0,
+      right: (rect.left ?? 0) + (rect.width ?? 0),
+      bottom: (rect.top ?? 0) + (rect.height ?? 0),
+      toJSON: () => ({}),
+    }) as DOMRect;
+}
+
+describe("Chrome Extension SPA Capture Engine", () => {
+  beforeEach(() => {
+    document.title = "Dashboard | Lens Academy";
+    Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1000, configurable: true });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      value: 1920,
+      configurable: true,
+    });
+
+    document.body.innerHTML = `
+      <div id="app-shell" style="display:flex; height:1000px; overflow:hidden;">
+        <aside id="sidebar" style="width:320px;">
+          <nav>
+            <a href="#1">1.1 Perspectives and disagreements</a>
+            <a href="#2">1.2 Scaling laws</a>
+            <a href="#3">1.3 RSI and intelligence explosion</a>
+          </nav>
+        </aside>
+
+        <div id="hidden-module" style="display:none;">
+          <h1>Replacement Doctrine</h1>
+          <p>4.1 Expectation of slower AI progress. This hidden SPA panel has lots of text that should NEVER leak into Clean Paper Mode when the user is reading a different visible lesson.</p>
+          <p>4.2 Economic and scientific benefit. Another huge hidden paragraph inside an inactive tab.</p>
+          <p>4.3 Unemployment and concentration of wealth. Yet another hidden paragraph.</p>
+        </div>
+
+        <main id="active-lesson" style="height:980px; overflow-y:auto;">
+          <h1>Perspectives and disagreements</h1>
+          <p>In 2023, many experts and business leaders signed an open letter calling for a pause on AI experiments.</p>
+          <p>In the same year, the Center for AI Safety published a statement declaring that mitigating the risk of extinction from AI should be a global priority.</p>
+          <details id="open-letters-dropdown">
+            <summary>More on open letters about AI safety</summary>
+            <p>The Future of Life Institute letter gathered over 30,000 signatures worldwide.</p>
+          </details>
+          <p>Most experts agree that, as a result of AI development, the world will change drastically.</p>
+        </main>
+      </div>
+    `;
+
+    // Give realistic visible layout boxes to visible elements, zero to hidden
+    mockRect(document.getElementById("app-shell")!, { left: 0, top: 0, width: 1920, height: 1000 });
+    mockRect(document.getElementById("sidebar")!, { left: 0, top: 0, width: 320, height: 1000 });
+    mockRect(document.getElementById("hidden-module")!, { left: 0, top: 0, width: 0, height: 0 });
+    const main = document.getElementById("active-lesson")!;
+    mockRect(main, { left: 420, top: 40, width: 920, height: 960 });
+    Object.defineProperty(main, "scrollHeight", { value: 3600, configurable: true });
+    Object.defineProperty(main, "clientHeight", { value: 960, configurable: true });
+
+    for (const child of Array.from(main.querySelectorAll("*"))) {
+      mockRect(child, { left: 460, top: 100, width: 700, height: 40 });
+    }
+  });
+
+  it("Clean Paper Mode captures the visible active article, real heading, and expands dropdowns while rejecting hidden SPA tabs", async () => {
+    const payload = await captureCurrentPage({
+      captureMode: "clean-paper",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+
+    expect(payload.title).toBe("Perspectives and disagreements");
+    expect(payload.html).toContain("Center for AI Safety");
+    expect(payload.html).toContain("Future of Life Institute letter");
+    expect(payload.html).toContain('open="true"');
+    expect(payload.html).not.toContain("4.1 Expectation of slower AI progress");
+    expect(payload.html).not.toContain("1.3 RSI and intelligence explosion");
+  });
+
+  it("Exact Visual Snapshot preserves full 1920px width and unlocks both inner scroll container and ancestor h-screen flex shell", async () => {
+    const payload = await captureCurrentPage({
+      captureMode: "exact",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+
+    expect(payload.frozenWidth).toBe(1920);
+    expect(payload.title).toBe("Perspectives and disagreements");
+    expect(payload.html).toContain('id="app-shell"');
+    expect(payload.html).toContain('data-mg-unlock-scroll="1"');
+    expect(payload.html).toContain("Future of Life Institute letter");
+  });
+});
