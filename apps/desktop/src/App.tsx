@@ -5,32 +5,33 @@ import {
   FileUp,
   LayoutGrid,
   Maximize2,
-  Moon,
   Rows3,
-  Sun,
   Trash2,
 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   computeReadingWidthCamera,
+  findPageAtWorldPoint,
   screenToWorld,
+  solveMarginSlot,
   zoomCameraAtScreenPoint,
   type CameraState,
   type DocumentMeta,
   type InkStroke,
+  type MarginCallout,
   type PageFrame,
+  type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
 import { ReadingCanvas } from "./canvas/ReadingCanvas";
 import { FloatingToolPill } from "./components/FloatingToolPill";
 import { HighlightsDrawer } from "./components/HighlightsDrawer";
+import { ThemePicker } from "./components/ThemePicker";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import { loadPdfFromBytes } from "./documents/PdfDocumentEngine";
 import {
   createEmptyHistory,
   HIGHLIGHTER_SWATCHES,
-  PEN_SWATCHES_DARK,
-  PEN_SWATCHES_LIGHT,
   pushHistory,
   redoHistory,
   resetContinuousLayout,
@@ -39,7 +40,8 @@ import {
   type BoardMode,
   type DockEdge,
   type HistoryState,
-  type ThemeMode,
+  type PencilMode,
+  type StoredThemePrefs,
 } from "./state/studioState";
 import {
   getDeviceId,
@@ -48,22 +50,35 @@ import {
   saveDocumentBundle,
   setLastOpenedDocId,
 } from "./storage/libraryBridge";
+import {
+  getThemeFamily,
+  type ThemeAppearance,
+  type ThemeFamilyId,
+} from "./styles/themes";
 
 const DEMO_DOC_ID = "demo-on-reading";
-const STORAGE_KEY_PREFS = "marginalia.prefs.v2";
+const STORAGE_KEY_PREFS = "marginalia.prefs.v3";
 
-function loadInitialPrefs(): { theme: ThemeMode; dockEdge: DockEdge } {
+function loadInitialPrefs(): StoredThemePrefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PREFS);
-    if (!raw) return { theme: "light", dockEdge: "bottom" };
-    const parsed = JSON.parse(raw) as Partial<{ theme: ThemeMode; dockEdge: DockEdge }>;
+    if (!raw) return { family: "studio-paper", appearance: "light", dockEdge: "bottom" };
+    const parsed = JSON.parse(raw) as Partial<StoredThemePrefs>;
+    const validFamilies: ThemeFamilyId[] = [
+      "studio-paper",
+      "celadon-ochre",
+      "pine-parchment",
+      "indigo-sand",
+      "plum-linen",
+    ];
     return {
-      theme: parsed.theme === "dark" ? "dark" : "light",
+      family: parsed.family && validFamilies.includes(parsed.family) ? parsed.family : "studio-paper",
+      appearance: parsed.appearance === "dark" ? "dark" : "light",
       dockEdge:
         parsed.dockEdge === "left" || parsed.dockEdge === "right" ? parsed.dockEdge : "bottom",
     };
   } catch {
-    return { theme: "light", dockEdge: "bottom" };
+    return { family: "studio-paper", appearance: "light", dockEdge: "bottom" };
   }
 }
 
@@ -80,9 +95,16 @@ function makeDemoMeta(): DocumentMeta {
   };
 }
 
+function makeEntityId(prefix: string): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? `${prefix}-${crypto.randomUUID()}`
+    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export function App() {
   const initialPrefs = loadInitialPrefs();
-  const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
+  const [themeFamily, setThemeFamily] = useState<ThemeFamilyId>(initialPrefs.family);
+  const [appearance, setAppearance] = useState<ThemeAppearance>(initialPrefs.appearance);
   const [dockEdge, setDockEdge] = useState<DockEdge>(initialPrefs.dockEdge);
   const [boardMode, setBoardMode] = useState<BoardMode>("continuous");
 
@@ -98,14 +120,17 @@ export function App() {
     computeReadingWidthCamera(INITIAL_DEMO_FRAMES, window.innerWidth, window.innerHeight, 0.26),
   );
 
-  const [activeTool, setActiveTool] = useState<ActiveTool>("pen");
-  const [penColor, setPenColor] = useState<string>(
-    initialPrefs.theme === "dark" ? PEN_SWATCHES_DARK[1]!.color : PEN_SWATCHES_LIGHT[1]!.color,
-  );
+  const [activeTool, setActiveTool] = useState<ActiveTool>("pencil-tool");
+  const [pencilMode, setPencilMode] = useState<PencilMode>("thin");
+
+  const activeFamilyMeta = getThemeFamily(themeFamily);
+  const familyInkPresets =
+    appearance === "dark" ? activeFamilyMeta.darkInkDefaults : activeFamilyMeta.lightInkDefaults;
+
+  const [penColor, setPenColor] = useState<string>(() => familyInkPresets[1]!.color);
   const [highlighterColor, setHighlighterColor] = useState<string>(HIGHLIGHTER_SWATCHES[0]!.color);
   const [strokeSize, setStrokeSize] = useState<number>(3.0);
 
-  // Reversed snap toggles: false = smart snapping ON by default; checking reverses to raw freehand
   const [freehandHighlighter, setFreehandHighlighter] = useState<boolean>(false);
   const [freehandPen, setFreehandPen] = useState<boolean>(false);
   const [barrelAction, setBarrelAction] = useState<"erase" | "pan">("erase");
@@ -120,13 +145,44 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
 
-  // Apply theme attribute & preferences
+  // Sync paired theme family & appearance attributes onto <html>
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify({ theme, dockEdge }));
-  }, [theme, dockEdge]);
+    document.documentElement.setAttribute("data-theme-family", themeFamily);
+    document.documentElement.setAttribute("data-theme", appearance);
+    localStorage.setItem(
+      STORAGE_KEY_PREFS,
+      JSON.stringify({ family: themeFamily, appearance, dockEdge }),
+    );
+  }, [appearance, dockEdge, themeFamily]);
 
-  // Hydrate last opened document (PDF or Demo Essay) + annotations + exact last camera position
+  const handleChangeThemeFamily = useCallback(
+    (nextFamily: ThemeFamilyId) => {
+      setThemeFamily(nextFamily);
+      const nextMeta = getThemeFamily(nextFamily);
+      const nextPresets =
+        appearance === "dark" ? nextMeta.darkInkDefaults : nextMeta.lightInkDefaults;
+      setPenColor(nextPresets[1]!.color);
+    },
+    [appearance],
+  );
+
+  const handleChangeAppearance = useCallback(
+    (nextAppearance: ThemeAppearance) => {
+      setAppearance(nextAppearance);
+      const meta = getThemeFamily(themeFamily);
+      const prevPresets =
+        appearance === "dark" ? meta.darkInkDefaults : meta.lightInkDefaults;
+      const nextPresets =
+        nextAppearance === "dark" ? meta.darkInkDefaults : meta.lightInkDefaults;
+      const matchedIndex = prevPresets.findIndex(
+        (p) => p.color.toLowerCase() === penColor.toLowerCase(),
+      );
+      setPenColor(nextPresets[matchedIndex >= 0 ? matchedIndex : 1]!.color);
+    },
+    [appearance, penColor, themeFamily],
+  );
+
+  // Hydrate last opened document & full Pass 2 + Pass 3 annotations
   useEffect(() => {
     let cancelled = false;
     const targetDocId = getLastOpenedDocId() ?? DEMO_DOC_ID;
@@ -158,6 +214,8 @@ export function App() {
           createEmptyHistory({
             strokes: bundle.strokes ?? [],
             highlights: bundle.highlights ?? [],
+            callouts: bundle.callouts ?? [],
+            stickies: bundle.stickies ?? [],
           }),
         );
 
@@ -190,6 +248,8 @@ export function App() {
         frames,
         strokes: history.present.strokes,
         highlights: history.present.highlights,
+        callouts: history.present.callouts,
+        stickies: history.present.stickies,
         viewState: {
           deviceId: getDeviceId(),
           cameraX: camera.x,
@@ -272,7 +332,14 @@ export function App() {
     if (saved) {
       setDocMeta(saved.meta);
       setFrames(saved.frames.length > 0 ? saved.frames : INITIAL_DEMO_FRAMES);
-      setHistory(createEmptyHistory({ strokes: saved.strokes, highlights: saved.highlights }));
+      setHistory(
+        createEmptyHistory({
+          strokes: saved.strokes,
+          highlights: saved.highlights,
+          callouts: saved.callouts ?? [],
+          stickies: saved.stickies ?? [],
+        }),
+      );
       if (saved.viewState) {
         setCamera({
           x: saved.viewState.cameraX,
@@ -306,7 +373,7 @@ export function App() {
       } else {
         setPenColor(color);
         if (activeTool === "eraser" || activeTool === "hand") {
-          setActiveTool("pen");
+          setActiveTool("pencil-tool");
         }
       }
     },
@@ -350,6 +417,7 @@ export function App() {
     (stroke: InkStroke | null, highlight: TextHighlight | null) => {
       setHistory((prev) =>
         pushHistory(prev, {
+          ...prev.present,
           strokes: stroke ? [...prev.present.strokes, stroke] : prev.present.strokes,
           highlights: highlight ? [...prev.present.highlights, highlight] : prev.present.highlights,
         }),
@@ -362,6 +430,7 @@ export function App() {
     (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => {
       setHistory((prev) =>
         pushHistory(prev, {
+          ...prev.present,
           strokes: prev.present.strokes.filter((s) => !erasedStrokeIds.has(s.id)),
           highlights: prev.present.highlights.filter((h) => !erasedHighlightIds.has(h.id)),
         }),
@@ -370,11 +439,171 @@ export function App() {
     [],
   );
 
+  // Pass 3: Collision-free Margin Callout creation
+  const spawnMarginCallout = useCallback(
+    (
+      pageId: string,
+      anchorType: "highlight" | "point",
+      anchorX: number,
+      anchorY: number,
+      anchorId?: string,
+    ) => {
+      const frame = frames.find((f) => f.id === pageId);
+      if (!frame) return;
+
+      const side: "left" | "right" = anchorX < frame.width * 0.32 ? "left" : "right";
+      const cardWidth = 228;
+      const cardHeight = 116;
+
+      setHistory((prev) => {
+        const sameColumnSlots = prev.present.callouts
+          .filter((c) => c.pageId === pageId && c.side === side)
+          .map((c) => ({ y: c.cardOffset.y, height: c.height }));
+
+        const desiredY = Math.max(12, anchorY - cardHeight * 0.35);
+        const solvedY = solveMarginSlot(desiredY, cardHeight, sameColumnSlots, 16);
+        const now = new Date().toISOString();
+
+        const nextCallout: MarginCallout = {
+          id: makeEntityId("callout"),
+          anchorType,
+          anchorId,
+          pageId,
+          anchorPoint: { x: anchorX, y: anchorY },
+          side,
+          cardOffset: { x: 42, y: solvedY },
+          width: cardWidth,
+          height: cardHeight,
+          typedText: "",
+          inkStrokes: [],
+          color: "var(--callout-bg)",
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        return pushHistory(prev, {
+          ...prev.present,
+          callouts: [...prev.present.callouts, nextCallout],
+        });
+      });
+
+      // Gently nudge camera sideways if the margin note would be off-screen on a tight zoom
+      const marginWorldX = side === "right" ? frame.x + frame.width + 290 : frame.x - 290;
+      const marginScreenX = marginWorldX * camera.scale + camera.x;
+      if (side === "right" && marginScreenX > window.innerWidth - 20) {
+        const shift = marginScreenX - (window.innerWidth - 28);
+        setCamera((cam) => ({ ...cam, x: cam.x - shift }));
+      } else if (side === "left" && marginScreenX < 20) {
+        const shift = 28 - marginScreenX;
+        setCamera((cam) => ({ ...cam, x: cam.x + shift }));
+      }
+    },
+    [camera.scale, camera.x, frames],
+  );
+
+  const handleCreateCalloutAtHighlight = useCallback(
+    (hl: TextHighlight) => {
+      const first = hl.rects[0];
+      if (!first) return;
+      spawnMarginCallout(
+        hl.pageId,
+        "highlight",
+        first.x + first.width / 2,
+        first.y + first.height / 2,
+        hl.id,
+      );
+    },
+    [spawnMarginCallout],
+  );
+
+  const handleCreateCalloutAtPoint = useCallback(
+    (pageId: string, localX: number, localY: number) => {
+      spawnMarginCallout(pageId, "point", localX, localY);
+    },
+    [spawnMarginCallout],
+  );
+
+  const handleUpdateCallout = useCallback((id: string, patch: Partial<MarginCallout>) => {
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        callouts: prev.present.callouts.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+      },
+    }));
+  }, []);
+
+  const handleDeleteCallout = useCallback((id: string) => {
+    setHistory((prev) =>
+      pushHistory(prev, {
+        ...prev.present,
+        callouts: prev.present.callouts.filter((c) => c.id !== id),
+      }),
+    );
+  }, []);
+
+  // Pass 3: Tactile Foldable Sticky Note creation
+  const handleCreateStickyAtWorld = useCallback(
+    (worldX: number, worldY: number) => {
+      const hitPage = findPageAtWorldPoint(worldX, worldY, frames, 0);
+      const now = new Date().toISOString();
+      const width = 216;
+      const height = 168;
+      const dropX = worldX - width * 0.25;
+      const dropY = worldY - 24;
+
+      const sticky: StickyNote = {
+        id: makeEntityId("sticky"),
+        space: hitPage ? "page" : "world",
+        pageId: hitPage?.id,
+        x: hitPage ? dropX - hitPage.x : dropX,
+        y: hitPage ? dropY - hitPage.y : dropY,
+        width,
+        height,
+        color: "butter",
+        folded: false,
+        typedText: "",
+        inkStrokes: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setHistory((prev) =>
+        pushHistory(prev, {
+          ...prev.present,
+          stickies: [...prev.present.stickies, sticky],
+        }),
+      );
+      setActiveTool("pencil-tool");
+    },
+    [frames],
+  );
+
+  const handleUpdateSticky = useCallback((id: string, patch: Partial<StickyNote>) => {
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        stickies: prev.present.stickies.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      },
+    }));
+  }, []);
+
+  const handleDeleteSticky = useCallback((id: string) => {
+    setHistory((prev) =>
+      pushHistory(prev, {
+        ...prev.present,
+        stickies: prev.present.stickies.filter((s) => s.id !== id),
+      }),
+    );
+  }, []);
+
   const handleDeleteHighlight = useCallback((highlightId: string) => {
     setHistory((prev) => {
       const target = prev.present.highlights.find((h) => h.id === highlightId);
       const linkedIds = new Set(target?.linkedStrokeIds ?? []);
       return pushHistory(prev, {
+        ...prev.present,
         strokes: prev.present.strokes.filter((s) => !linkedIds.has(s.id)),
         highlights: prev.present.highlights.filter((h) => h.id !== highlightId),
       });
@@ -405,25 +634,63 @@ export function App() {
     [camera.scale, drawerOpen, frames],
   );
 
+  const handleJumpToCallout = useCallback(
+    (c: MarginCallout) => {
+      const frame = frames.find((f) => f.id === c.pageId);
+      if (!frame) return;
+      const cardWorldX =
+        c.side === "right"
+          ? frame.x + frame.width + c.cardOffset.x + c.width / 2
+          : frame.x - c.cardOffset.x - c.width / 2;
+      const cardWorldY = frame.y + c.cardOffset.y + c.height / 2;
+      const usableCenterX = drawerOpen ? (window.innerWidth - 340) / 2 : window.innerWidth / 2;
+      setCamera((cam) => ({
+        ...cam,
+        x: usableCenterX - cardWorldX * cam.scale,
+        y: window.innerHeight * 0.42 - cardWorldY * cam.scale,
+      }));
+    },
+    [drawerOpen, frames],
+  );
+
+  const handleJumpToSticky = useCallback(
+    (s: StickyNote) => {
+      let wx = s.x + s.width / 2;
+      let wy = s.y + s.height / 2;
+      if (s.space === "page" && s.pageId) {
+        const frame = frames.find((f) => f.id === s.pageId);
+        if (frame) {
+          wx += frame.x;
+          wy += frame.y;
+        }
+      }
+      const usableCenterX = drawerOpen ? (window.innerWidth - 340) / 2 : window.innerWidth / 2;
+      setCamera((cam) => ({
+        ...cam,
+        x: usableCenterX - wx * cam.scale,
+        y: window.innerHeight * 0.42 - wy * cam.scale,
+      }));
+    },
+    [drawerOpen, frames],
+  );
+
   const handleUndo = useCallback(() => setHistory((prev) => undoHistory(prev)), []);
   const handleRedo = useCallback(() => setHistory((prev) => redoHistory(prev)), []);
 
   const handleClearCanvas = useCallback(() => {
-    if (history.present.strokes.length === 0 && history.present.highlights.length === 0) return;
-    setHistory((prev) => pushHistory(prev, { strokes: [], highlights: [] }));
-  }, [history.present.highlights.length, history.present.strokes.length]);
-
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "light" ? "dark" : "light";
-      if (prev === "light" && penColor === PEN_SWATCHES_LIGHT[0]!.color) {
-        setPenColor(PEN_SWATCHES_DARK[0]!.color);
-      } else if (prev === "dark" && penColor === PEN_SWATCHES_DARK[0]!.color) {
-        setPenColor(PEN_SWATCHES_LIGHT[0]!.color);
-      }
-      return next;
-    });
-  }, [penColor]);
+    const p = history.present;
+    if (
+      p.strokes.length === 0 &&
+      p.highlights.length === 0 &&
+      p.callouts.length === 0 &&
+      p.stickies.length === 0
+    ) {
+      return;
+    }
+    setHistory((prev) =>
+      pushHistory(prev, { strokes: [], highlights: [], callouts: [], stickies: [] }),
+    );
+  }, [history.present]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -474,19 +741,27 @@ export function App() {
 
       switch (e.key.toLowerCase()) {
         case "p":
-          setActiveTool("pen");
+          setActiveTool("pencil-tool");
           break;
-        case "n":
-          setActiveTool("fine-pen");
+        case "1":
+          setPencilMode("thin");
+          setActiveTool("pencil-tool");
           break;
-        case "c":
-          setActiveTool("pencil");
+        case "2":
+          setPencilMode("graphite");
+          setActiveTool("pencil-tool");
           break;
         case "h":
           setActiveTool("highlighter");
           break;
         case "a":
           setActiveTool("arrow");
+          break;
+        case "m":
+          setActiveTool("callout");
+          break;
+        case "s":
+          setActiveTool("sticky");
           break;
         case "e":
           setActiveTool("eraser");
@@ -507,7 +782,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleRedo, handleSnapReadingWidth, handleUndo]);
 
-  const totalAnnotations = history.present.strokes.length + history.present.highlights.length;
+  const drawerCount =
+    history.present.highlights.length +
+    history.present.callouts.length +
+    history.present.stickies.length;
+  const totalAnnotations = history.present.strokes.length + drawerCount;
 
   return (
     <main
@@ -570,7 +849,7 @@ export function App() {
         </span>
       </header>
 
-      {/* Quiet Top-Right View, Highlights Drawer & Studio Controls */}
+      {/* Quiet Top-Right Controls & Clean Paired Theme Picker */}
       <div className="corner-bar corner-bar--right">
         {penDetected && (
           <span
@@ -585,14 +864,12 @@ export function App() {
         <button
           type="button"
           className={`chrome-btn ${drawerOpen ? "chrome-btn--active" : ""}`}
-          title="Toggle Underlines & Highlights drawer (L)"
+          title="Toggle Highlights & Notes drawer (L)"
           onClick={() => setDrawerOpen((v) => !v)}
         >
           <BookMarked size={14} />
           <span>Notes</span>
-          {history.present.highlights.length > 0 && (
-            <span className="badge-count">{history.present.highlights.length}</span>
-          )}
+          {drawerCount > 0 && <span className="badge-count">{drawerCount}</span>}
         </button>
 
         <button
@@ -618,28 +895,22 @@ export function App() {
         <button
           type="button"
           className="chrome-btn"
-          title="Clear ink & highlights (undoable)"
+          title="Clear annotations (undoable)"
           disabled={totalAnnotations === 0}
           onClick={handleClearCanvas}
         >
           <Trash2 size={14} />
         </button>
 
-        <button
-          type="button"
-          className="chrome-btn"
-          title={
-            theme === "light"
-              ? "Switch to Soft Slate Dark Studio"
-              : "Switch to Warm Paper Light Studio"
-          }
-          onClick={handleToggleTheme}
-        >
-          {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-        </button>
+        <ThemePicker
+          family={themeFamily}
+          appearance={appearance}
+          onChangeFamily={handleChangeThemeFamily}
+          onChangeAppearance={handleChangeAppearance}
+        />
       </div>
 
-      {/* Expandable 2D Reading Canvas & Dual-Layer HP Pen Engine */}
+      {/* Expandable 2D Reading Canvas, HP Pen Engine, Margin Callouts & Foldable Stickies */}
       <ReadingCanvas
         docSource={docMeta.source === "pdf" ? "pdf" : "demo"}
         pdfDoc={pdfDoc}
@@ -648,37 +919,57 @@ export function App() {
         onMoveFrame={handleMoveFrame}
         strokes={history.present.strokes}
         highlights={history.present.highlights}
+        callouts={history.present.callouts}
+        stickies={history.present.stickies}
         pulsingHighlightId={pulsingHighlightId}
         onCommitInkAndHighlight={handleCommitInkAndHighlight}
         onEraseItems={handleEraseItems}
+        onCreateCalloutAtHighlight={handleCreateCalloutAtHighlight}
+        onCreateCalloutAtPoint={handleCreateCalloutAtPoint}
+        onUpdateCallout={handleUpdateCallout}
+        onDeleteCallout={handleDeleteCallout}
+        onCreateStickyAtWorld={handleCreateStickyAtWorld}
+        onUpdateSticky={handleUpdateSticky}
+        onDeleteSticky={handleDeleteSticky}
         camera={camera}
         onCameraChange={setCamera}
         activeTool={activeTool}
+        pencilMode={pencilMode}
         strokeColor={activeColor}
         strokeSize={strokeSize}
         freehandHighlighter={freehandHighlighter}
         freehandPen={freehandPen}
         barrelAction={barrelAction}
-        theme={theme}
+        theme={appearance}
         boardMode={boardMode}
         onPenDetected={() => setPenDetected(true)}
         onStatusHint={setStatusHint}
       />
 
-      {/* Collapsible Highlights & Underlines Drawer */}
+      {/* Collapsible Highlights & Notes Drawer */}
       <HighlightsDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         highlights={history.present.highlights}
+        callouts={history.present.callouts}
+        stickies={history.present.stickies}
         frames={frames}
         onJumpToHighlight={handleJumpToHighlight}
+        onJumpToCallout={handleJumpToCallout}
+        onJumpToSticky={handleJumpToSticky}
+        onAttachCalloutToHighlight={handleCreateCalloutAtHighlight}
         onDeleteHighlight={handleDeleteHighlight}
+        onDeleteCallout={handleDeleteCallout}
+        onDeleteSticky={handleDeleteSticky}
       />
 
       {/* Movable Floating Art-App Tool Pill */}
       <FloatingToolPill
         activeTool={activeTool}
         onSelectTool={setActiveTool}
+        pencilMode={pencilMode}
+        onChangePencilMode={setPencilMode}
+        inkPresets={familyInkPresets}
         strokeColor={activeColor}
         onSelectColor={handleSelectColor}
         strokeSize={strokeSize}
@@ -695,7 +986,6 @@ export function App() {
         onRedo={handleRedo}
         dockEdge={dockEdge}
         onChangeDockEdge={setDockEdge}
-        theme={theme}
       />
 
       {statusHint && (

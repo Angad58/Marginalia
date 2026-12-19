@@ -4,35 +4,34 @@ import {
   Eraser,
   Feather,
   GripVertical,
-  Hand,
   Highlighter,
-  MoreHorizontal,
-  PenTool,
+  MessageSquarePlus,
   Pencil,
   Redo2,
   SlidersHorizontal,
+  StickyNote,
   Undo2,
 } from "lucide-react";
 import {
   HIGHLIGHTER_SWATCHES,
-  PEN_SWATCHES_DARK,
-  PEN_SWATCHES_LIGHT,
   type ActiveTool,
   type DockEdge,
-  type ThemeMode,
+  type InkPreset,
+  type PencilMode,
 } from "../state/studioState";
 
 interface FloatingToolPillProps {
   activeTool: ActiveTool;
   onSelectTool: (tool: ActiveTool) => void;
+  pencilMode: PencilMode;
+  onChangePencilMode: (mode: PencilMode) => void;
+  inkPresets: InkPreset[];
   strokeColor: string;
   onSelectColor: (color: string) => void;
   strokeSize: number;
   onChangeSize: (size: number) => void;
-  /** Default false = Line-Aware Highlight Snap is ON; checking reverses to freehand */
   freehandHighlighter: boolean;
   onToggleFreehandHighlighter: () => void;
-  /** Default false = QuickShape Hold-to-Snap is ON; checking reverses to raw freehand */
   freehandPen: boolean;
   onToggleFreehandPen: () => void;
   barrelAction: "erase" | "pan";
@@ -43,14 +42,14 @@ interface FloatingToolPillProps {
   onRedo: () => void;
   dockEdge: DockEdge;
   onChangeDockEdge: (edge: DockEdge) => void;
-  theme: ThemeMode;
 }
-
-const SECONDARY_TOOLS: ActiveTool[] = ["fine-pen", "pencil", "hand"];
 
 export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   activeTool,
   onSelectTool,
+  pencilMode,
+  onChangePencilMode,
+  inkPresets,
   strokeColor,
   onSelectColor,
   strokeSize,
@@ -67,20 +66,64 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onRedo,
   dockEdge,
   onChangeDockEdge,
-  theme,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"none" | "more" | "settings">("none");
+  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "settings">("none");
   const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
   const dragPointerId = useRef<number | null>(null);
+  const hoverOpenTimer = useRef<number | null>(null);
+  const hoverCloseTimer = useRef<number | null>(null);
+  const longPressTimer = useRef<number | null>(null);
 
-  const swatches =
-    activeTool === "highlighter"
-      ? HIGHLIGHTER_SWATCHES
-      : theme === "dark"
-        ? PEN_SWATCHES_DARK
-        : PEN_SWATCHES_LIGHT;
+  const inkColors = activeTool === "highlighter" ? HIGHLIGHTER_SWATCHES : inkPresets;
 
-  const isSecondaryActive = SECONDARY_TOOLS.includes(activeTool);
+  const clearHoverTimers = () => {
+    if (hoverOpenTimer.current) {
+      window.clearTimeout(hoverOpenTimer.current);
+      hoverOpenTimer.current = null;
+    }
+    if (hoverCloseTimer.current) {
+      window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = null;
+    }
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimer.current) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+  };
+
+  const handlePencilMouseEnter = () => {
+    clearHoverTimers();
+    hoverOpenTimer.current = window.setTimeout(() => {
+      setOpenMenu("pencil");
+    }, 240);
+  };
+
+  const handlePencilMouseLeave = () => {
+    clearHoverTimers();
+    hoverCloseTimer.current = window.setTimeout(() => {
+      setOpenMenu((curr) => (curr === "pencil" ? "none" : curr));
+    }, 220);
+  };
+
+  const handlePencilPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    // Pen barrel button or right-click opens mode switcher immediately
+    if (e.button === 2 || (e.pointerType === "pen" && (e.buttons & 2) !== 0)) {
+      e.preventDefault();
+      clearLongPress();
+      setOpenMenu((curr) => (curr === "pencil" ? "none" : "pencil"));
+      return;
+    }
+    // Hold with HP pen or touch (~340ms) opens Thin / Graphite mode menu
+    if (e.pointerType === "pen" || e.pointerType === "touch") {
+      clearLongPress();
+      longPressTimer.current = window.setTimeout(() => {
+        setOpenMenu("pencil");
+      }, 340);
+    }
+  };
 
   const handleGripDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -127,43 +170,6 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       }
     : undefined;
 
-  const primaryTools: Array<{ id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }> = [
-    { id: "pen", label: "Pen & Underline", shortcut: "P", icon: <PenTool size={17} /> },
-    { id: "highlighter", label: "Line-Aware Highlighter", shortcut: "H", icon: <Highlighter size={17} /> },
-    { id: "arrow", label: "Pointer Arrow", shortcut: "A", icon: <ArrowUpRight size={18} /> },
-    { id: "eraser", label: "Stroke & Highlight Eraser", shortcut: "E", icon: <Eraser size={17} /> },
-  ];
-
-  const moreTools: Array<{
-    id: ActiveTool;
-    label: string;
-    desc: string;
-    shortcut: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      id: "fine-pen",
-      label: "Fine Nib Pen",
-      desc: "Thin precision ink for compact notes",
-      shortcut: "N",
-      icon: <Feather size={16} />,
-    },
-    {
-      id: "pencil",
-      label: "Graphite Pencil",
-      desc: "Textured stroke with HP pen tilt shading",
-      shortcut: "C",
-      icon: <Pencil size={16} />,
-    },
-    {
-      id: "hand",
-      label: "Pan Desk",
-      desc: "Drag canvas with mouse (or hold Space)",
-      shortcut: "V",
-      icon: <Hand size={16} />,
-    },
-  ];
-
   const selectToolAndClose = (tool: ActiveTool) => {
     onSelectTool(tool);
     setOpenMenu("none");
@@ -186,42 +192,147 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <GripVertical size={15} />
       </div>
 
-      {primaryTools.map((item) => (
+      {/* Single unified Pencil button (hover, right-click, or hold with HP pen to switch Thin vs Graphite) */}
+      <div
+        className="pencil-tool-anchor"
+        onMouseEnter={handlePencilMouseEnter}
+        onMouseLeave={handlePencilMouseLeave}
+      >
         <button
-          key={item.id}
           type="button"
-          className={`tool-btn ${activeTool === item.id ? "tool-btn--active" : ""}`}
-          title={`${item.label} (${item.shortcut})`}
-          aria-pressed={activeTool === item.id}
-          onClick={() => selectToolAndClose(item.id)}
+          className={`tool-btn ${activeTool === "pencil-tool" ? "tool-btn--active" : ""}`}
+          title={`${pencilMode === "thin" ? "Thin Pencil" : "Graphite Pencil"} (P) — Hover, right-click, or hold to switch mode`}
+          aria-pressed={activeTool === "pencil-tool"}
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "pencil"}
+          onClick={() => onSelectTool("pencil-tool")}
+          onPointerDown={handlePencilPointerDown}
+          onPointerUp={clearLongPress}
+          onPointerCancel={clearLongPress}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setOpenMenu((curr) => (curr === "pencil" ? "none" : "pencil"));
+          }}
         >
-          {item.icon}
+          {pencilMode === "thin" ? <Feather size={17} /> : <Pencil size={17} />}
+          <span className="tool-mode-corner-dot" />
         </button>
-      ))}
 
-      {/* Three-dots More Tools popup trigger */}
+        {openMenu === "pencil" && (
+          <div
+            className="ink-popover pencil-mode-popover"
+            role="menu"
+            aria-label="Pencil mode"
+            onMouseEnter={clearHoverTimers}
+            onMouseLeave={handlePencilMouseLeave}
+          >
+            <div className="popover-section-label">Pencil Mode</div>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={pencilMode === "thin"}
+              className={`more-tool-item ${pencilMode === "thin" ? "more-tool-item--active" : ""}`}
+              onClick={() => {
+                onChangePencilMode("thin");
+                onSelectTool("pencil-tool");
+                setOpenMenu("none");
+              }}
+            >
+              <span className="more-tool-icon">
+                <Feather size={16} />
+              </span>
+              <span className="more-tool-text">
+                <span className="more-tool-name">Thin Pencil</span>
+                <span className="more-tool-desc">Fine crisp line for neat underlining</span>
+              </span>
+              <kbd className="more-tool-kbd">1</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={pencilMode === "graphite"}
+              className={`more-tool-item ${pencilMode === "graphite" ? "more-tool-item--active" : ""}`}
+              onClick={() => {
+                onChangePencilMode("graphite");
+                onSelectTool("pencil-tool");
+                setOpenMenu("none");
+              }}
+            >
+              <span className="more-tool-icon">
+                <Pencil size={16} />
+              </span>
+              <span className="more-tool-text">
+                <span className="more-tool-name">Graphite Pencil</span>
+                <span className="more-tool-desc">Classic pencil with HP pen tilt shading</span>
+              </span>
+              <kbd className="more-tool-kbd">2</kbd>
+            </button>
+          </div>
+        )}
+      </div>
+
       <button
         type="button"
-        className={`tool-btn ${isSecondaryActive || openMenu === "more" ? "tool-btn--active" : ""}`}
-        title="More tools (Fine Pen, Graphite Pencil, Pan)"
-        aria-expanded={openMenu === "more"}
-        onClick={() => setOpenMenu((m) => (m === "more" ? "none" : "more"))}
+        className={`tool-btn ${activeTool === "highlighter" ? "tool-btn--active" : ""}`}
+        title="Line-Aware Highlighter (H)"
+        aria-pressed={activeTool === "highlighter"}
+        onClick={() => selectToolAndClose("highlighter")}
       >
-        <MoreHorizontal size={17} />
+        <Highlighter size={17} />
+      </button>
+
+      <button
+        type="button"
+        className={`tool-btn ${activeTool === "arrow" ? "tool-btn--active" : ""}`}
+        title="Pointer Arrow (A)"
+        aria-pressed={activeTool === "arrow"}
+        onClick={() => selectToolAndClose("arrow")}
+      >
+        <ArrowUpRight size={18} />
+      </button>
+
+      <button
+        type="button"
+        className={`tool-btn ${activeTool === "callout" ? "tool-btn--active" : ""}`}
+        title="Margin Callout Note with Elastic Arrow (M)"
+        aria-pressed={activeTool === "callout"}
+        onClick={() => selectToolAndClose("callout")}
+      >
+        <MessageSquarePlus size={17} />
+      </button>
+
+      <button
+        type="button"
+        className={`tool-btn ${activeTool === "sticky" ? "tool-btn--active" : ""}`}
+        title="Foldable Sticky Note (S)"
+        aria-pressed={activeTool === "sticky"}
+        onClick={() => selectToolAndClose("sticky")}
+      >
+        <StickyNote size={17} />
+      </button>
+
+      <button
+        type="button"
+        className={`tool-btn ${activeTool === "eraser" ? "tool-btn--active" : ""}`}
+        title="Stroke & Highlight Eraser (E)"
+        aria-pressed={activeTool === "eraser"}
+        onClick={() => selectToolAndClose("eraser")}
+      >
+        <Eraser size={17} />
       </button>
 
       <div className="tool-divider" />
 
       <div className="swatch-group" role="radiogroup" aria-label="Ink color">
-        {swatches.map((swatch) => (
+        {inkColors.map((preset) => (
           <button
-            key={swatch.color}
+            key={preset.color}
             type="button"
-            className={`swatch-dot ${strokeColor.toLowerCase() === swatch.color.toLowerCase() ? "swatch-dot--active" : ""}`}
-            style={{ backgroundColor: swatch.color }}
-            title={swatch.label}
-            aria-label={swatch.label}
-            onClick={() => onSelectColor(swatch.color)}
+            className={`swatch-dot ${strokeColor.toLowerCase() === preset.color.toLowerCase() ? "swatch-dot--active" : ""}`}
+            style={{ backgroundColor: preset.color }}
+            title={preset.label}
+            aria-label={preset.label}
+            onClick={() => onSelectColor(preset.color)}
           />
         ))}
       </div>
@@ -229,7 +340,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       <button
         type="button"
         className={`tool-btn ${openMenu === "settings" ? "tool-btn--active" : ""}`}
-        title="Stroke thickness & snap settings"
+        title="Stroke weight & snap settings"
         aria-expanded={openMenu === "settings"}
         onClick={() => setOpenMenu((m) => (m === "settings" ? "none" : "settings"))}
       >
@@ -258,30 +369,6 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <Redo2 size={17} />
       </button>
 
-      {/* Compact More Tools Popup */}
-      {openMenu === "more" && (
-        <div className="ink-popover more-tools-popover" role="menu" aria-label="More tools">
-          <div className="popover-section-label">More Tools</div>
-          {moreTools.map((tool) => (
-            <button
-              key={tool.id}
-              type="button"
-              role="menuitem"
-              className={`more-tool-item ${activeTool === tool.id ? "more-tool-item--active" : ""}`}
-              onClick={() => selectToolAndClose(tool.id)}
-            >
-              <span className="more-tool-icon">{tool.icon}</span>
-              <span className="more-tool-text">
-                <span className="more-tool-name">{tool.label}</span>
-                <span className="more-tool-desc">{tool.desc}</span>
-              </span>
-              <kbd className="more-tool-kbd">{tool.shortcut}</kbd>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Stroke Weight & Snap Settings Popover */}
       {openMenu === "settings" && (
         <div className="ink-popover" role="dialog" aria-label="Ink & HP Pen Settings">
           <div className="popover-row">
@@ -298,7 +385,10 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
             onChange={(e) => onChangeSize(Number(e.target.value))}
           />
 
-          <label className="popover-toggle" title="Line-aware word snapping is ON by default. Check to draw freehand highlighter instead.">
+          <label
+            className="popover-toggle"
+            title="Line-aware word snapping is ON by default. Check to draw freehand highlighter instead."
+          >
             <span>Freehand Highlighter (no snap)</span>
             <input
               type="checkbox"
@@ -307,8 +397,11 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
             />
           </label>
 
-          <label className="popover-toggle" title="Hold-to-snap straight underlines is ON by default. Check for raw freehand only.">
-            <span>Disable Pen Hold-to-Snap</span>
+          <label
+            className="popover-toggle"
+            title="Hold-to-snap straight underlines is ON by default. Check for raw freehand only."
+          >
+            <span>Disable Pencil Hold-to-Snap</span>
             <input
               type="checkbox"
               checked={freehandPen}

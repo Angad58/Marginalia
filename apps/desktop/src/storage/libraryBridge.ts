@@ -1,7 +1,9 @@
 import type {
   DocumentMeta,
   InkStroke,
+  MarginCallout,
   PageFrame,
+  StickyNote,
   TextHighlight,
   ViewState,
 } from "@marginalia/shared";
@@ -11,6 +13,8 @@ export interface StoredDocumentBundle {
   frames: PageFrame[];
   strokes: InkStroke[];
   highlights: TextHighlight[];
+  callouts?: MarginCallout[];
+  stickies?: StickyNote[];
   viewState?: ViewState;
   pdfBytes?: Uint8Array;
 }
@@ -92,6 +96,8 @@ export async function saveDocumentBundle(bundle: StoredDocumentBundle): Promise<
       framesJson: JSON.stringify(bundle.frames, null, 2),
       strokesJson: JSON.stringify(bundle.strokes, null, 2),
       highlightsJson: JSON.stringify(bundle.highlights, null, 2),
+      calloutsJson: JSON.stringify(bundle.callouts ?? [], null, 2),
+      stickiesJson: JSON.stringify(bundle.stickies ?? [], null, 2),
       viewStateJson: bundle.viewState ? JSON.stringify(bundle.viewState, null, 2) : null,
       deviceId,
       pdfBytes: bundle.pdfBytes ? Array.from(bundle.pdfBytes) : null,
@@ -99,7 +105,6 @@ export async function saveDocumentBundle(bundle: StoredDocumentBundle): Promise<
     return;
   }
 
-  // Browser dev-mode fallback using IndexedDB (handles large PDFs & full annotations cleanly)
   const db = await openIdb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
@@ -121,6 +126,8 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         framesJson?: string | null;
         strokesJson?: string | null;
         highlightsJson?: string | null;
+        calloutsJson?: string | null;
+        stickiesJson?: string | null;
         viewStateJson?: string | null;
         pdfBytes?: number[] | null;
       }>("load_document_bundle", { libraryDir, docId, deviceId });
@@ -130,6 +137,8 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         frames: raw.framesJson ? (JSON.parse(raw.framesJson) as PageFrame[]) : [],
         strokes: raw.strokesJson ? (JSON.parse(raw.strokesJson) as InkStroke[]) : [],
         highlights: raw.highlightsJson ? (JSON.parse(raw.highlightsJson) as TextHighlight[]) : [],
+        callouts: raw.calloutsJson ? (JSON.parse(raw.calloutsJson) as MarginCallout[]) : [],
+        stickies: raw.stickiesJson ? (JSON.parse(raw.stickiesJson) as StickyNote[]) : [],
         viewState: raw.viewStateJson ? (JSON.parse(raw.viewStateJson) as ViewState) : undefined,
         pdfBytes: raw.pdfBytes ? new Uint8Array(raw.pdfBytes) : undefined,
       };

@@ -11,6 +11,8 @@ pub struct LoadedBundle {
     pub frames_json: Option<String>,
     pub strokes_json: Option<String>,
     pub highlights_json: Option<String>,
+    pub callouts_json: Option<String>,
+    pub stickies_json: Option<String>,
     pub view_state_json: Option<String>,
     pub pdf_bytes: Option<Vec<u8>>,
 }
@@ -37,7 +39,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Failed fsync on temp file: {e}"))?;
     }
 
-    // On Windows, fs::rename may fail if destination exists; remove destination cleanly first
     if path.exists() {
         fs::remove_file(path).map_err(|e| format!("Failed replacing existing file: {e}"))?;
     }
@@ -50,6 +51,7 @@ fn bundle_dir(library_dir: &Path, doc_id: &str) -> PathBuf {
     library_dir.join("docs").join(doc_id)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_bundle(
     library_dir: &Path,
     doc_id: &str,
@@ -57,6 +59,8 @@ pub fn save_bundle(
     frames_json: &str,
     strokes_json: &str,
     highlights_json: &str,
+    callouts_json: &str,
+    stickies_json: &str,
     view_state_json: Option<&str>,
     device_id: &str,
     pdf_bytes: Option<&[u8]>,
@@ -68,6 +72,8 @@ pub fn save_bundle(
     write_atomic(&dir.join("frames.json"), frames_json.as_bytes())?;
     write_atomic(&ann_dir.join("strokes.json"), strokes_json.as_bytes())?;
     write_atomic(&ann_dir.join("highlights.json"), highlights_json.as_bytes())?;
+    write_atomic(&ann_dir.join("callouts.json"), callouts_json.as_bytes())?;
+    write_atomic(&ann_dir.join("stickies.json"), stickies_json.as_bytes())?;
 
     if let Some(vs) = view_state_json {
         let safe_device = device_id
@@ -101,6 +107,8 @@ pub fn load_bundle(
     let frames_json = fs::read_to_string(dir.join("frames.json")).ok();
     let strokes_json = fs::read_to_string(ann_dir.join("strokes.json")).ok();
     let highlights_json = fs::read_to_string(ann_dir.join("highlights.json")).ok();
+    let callouts_json = fs::read_to_string(ann_dir.join("callouts.json")).ok();
+    let stickies_json = fs::read_to_string(ann_dir.join("stickies.json")).ok();
 
     let safe_device = device_id
         .chars()
@@ -115,6 +123,8 @@ pub fn load_bundle(
         frames_json,
         strokes_json,
         highlights_json,
+        callouts_json,
+        stickies_json,
         view_state_json,
         pdf_bytes,
     })
@@ -155,6 +165,8 @@ mod tests {
             r#"[]"#,
             r#"[{"id":"s1"}]"#,
             r#"[{"id":"h1"}]"#,
+            r#"[{"id":"c1"}]"#,
+            r#"[{"id":"st1"}]"#,
             Some(r#"{"deviceId":"pc","scale":1.2}"#),
             "pc",
             Some(b"%PDF-1.7 test"),
@@ -163,10 +175,12 @@ mod tests {
 
         let loaded_pc = load_bundle(&tmp, "doc-1", "pc").expect("load pc should succeed");
         assert!(loaded_pc.view_state_json.unwrap().contains("1.2"));
+        assert!(loaded_pc.callouts_json.unwrap().contains("c1"));
+        assert!(loaded_pc.stickies_json.unwrap().contains("st1"));
         assert_eq!(loaded_pc.pdf_bytes.unwrap(), b"%PDF-1.7 test");
 
-        // Second device does not collide with PC view state
-        let loaded_laptop = load_bundle(&tmp, "doc-1", "hp-laptop").expect("load laptop should succeed");
+        let loaded_laptop =
+            load_bundle(&tmp, "doc-1", "hp-laptop").expect("load laptop should succeed");
         assert!(loaded_laptop.view_state_json.is_none());
         assert!(loaded_laptop.strokes_json.unwrap().contains("s1"));
 

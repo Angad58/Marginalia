@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GripHorizontal } from "lucide-react";
+import { GripHorizontal, MessageSquarePlus } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   clampZoom,
@@ -14,9 +14,13 @@ import {
   type InkPoint,
   type InkStroke,
   type InkToolKind,
+  type MarginCallout,
   type PageFrame,
+  type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
+import { MarginCalloutLayer } from "../annotations/MarginCalloutLayer";
+import { StickyNoteLayer } from "../annotations/StickyNoteLayer";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
 import {
@@ -31,7 +35,7 @@ import {
   matchPenUnderlineText,
   type TextWordSpan,
 } from "../ink/UnderlineTextMatcher";
-import type { ActiveTool, BoardMode, ThemeMode } from "../state/studioState";
+import type { ActiveTool, BoardMode, PencilMode, ThemeMode } from "../state/studioState";
 
 interface ReadingCanvasProps {
   docSource: "demo" | "pdf";
@@ -41,12 +45,22 @@ interface ReadingCanvasProps {
   onMoveFrame: (frameId: string, x: number, y: number) => void;
   strokes: InkStroke[];
   highlights: TextHighlight[];
+  callouts: MarginCallout[];
+  stickies: StickyNote[];
   pulsingHighlightId: string | null;
   onCommitInkAndHighlight: (stroke: InkStroke | null, highlight: TextHighlight | null) => void;
   onEraseItems: (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => void;
+  onCreateCalloutAtHighlight: (highlight: TextHighlight) => void;
+  onCreateCalloutAtPoint: (pageId: string, localX: number, localY: number) => void;
+  onUpdateCallout: (id: string, patch: Partial<MarginCallout>) => void;
+  onDeleteCallout: (id: string) => void;
+  onCreateStickyAtWorld: (worldX: number, worldY: number) => void;
+  onUpdateSticky: (id: string, patch: Partial<StickyNote>) => void;
+  onDeleteSticky: (id: string) => void;
   camera: CameraState;
   onCameraChange: (next: CameraState) => void;
   activeTool: ActiveTool;
+  pencilMode: PencilMode;
   strokeColor: string;
   strokeSize: number;
   freehandHighlighter: boolean;
@@ -61,6 +75,10 @@ interface ReadingCanvasProps {
 const PALM_REJECTION_WINDOW_MS = 380;
 const QUICKSHAPE_DWELL_MS = 320;
 const QUICKSHAPE_STILL_PX = 5.5;
+/** Shift matched text underlines slightly below descenders so letters remain crisp */
+const UNDERLINE_CLEARANCE_PX = 3.5;
+/** Increased translucency on text underlines so descenders stay readable */
+const UNDERLINE_OPACITY = 0.56;
 
 function makeId(prefix = "s"): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -76,12 +94,22 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onMoveFrame,
   strokes,
   highlights,
+  callouts,
+  stickies,
   pulsingHighlightId,
   onCommitInkAndHighlight,
   onEraseItems,
+  onCreateCalloutAtHighlight,
+  onCreateCalloutAtPoint,
+  onUpdateCallout,
+  onDeleteCallout,
+  onCreateStickyAtWorld,
+  onUpdateSticky,
+  onDeleteSticky,
   camera,
   onCameraChange,
   activeTool,
+  pencilMode,
   strokeColor,
   strokeSize,
   freehandHighlighter,
@@ -115,7 +143,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     h: window.innerHeight,
   }));
 
-  // Quantized debounced zoom for crisp PDF canvas re-rasterization without thrashing mid-pinch
+  // Quick micro-action pill to attach a Margin Callout Note right after highlighting/underlining
+  const [recentHighlight, setRecentHighlight] = useState<TextHighlight | null>(null);
+  const recentHighlightTimerRef = useRef<number | null>(null);
+
+  const flashRecentHighlight = useCallback((hl: TextHighlight) => {
+    setRecentHighlight(hl);
+    if (recentHighlightTimerRef.current) window.clearTimeout(recentHighlightTimerRef.current);
+    recentHighlightTimerRef.current = window.setTimeout(() => {
+      setRecentHighlight(null);
+    }, 4800);
+  }, []);
+
+  // Quantized debounced zoom for crisp PDF canvas re-rasterization
   const [pdfRenderZoom, setPdfRenderZoom] = useState(() => Math.round(camera.scale * 4) / 4);
   useEffect(() => {
     const quantized = Math.max(0.5, Math.round(camera.scale * 4) / 4);
@@ -123,7 +163,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     return () => window.clearTimeout(id);
   }, [camera.scale]);
 
-  // Clear cached word spans when switching documents
   useEffect(() => {
     wordSpansByPageRef.current.clear();
   }, [docSource, pdfDoc]);
@@ -132,22 +171,25 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     wordSpansByPageRef.current.set(pageId, spans);
   }, []);
 
-  const getWordSpansForPage = useCallback((pageId: string): TextWordSpan[] => {
-    const cached = wordSpansByPageRef.current.get(pageId);
-    if (cached && cached.length > 0) return cached;
+  const getWordSpansForPage = useCallback(
+    (pageId: string): TextWordSpan[] => {
+      const cached = wordSpansByPageRef.current.get(pageId);
+      if (cached && cached.length > 0) return cached;
 
-    if (docSource === "demo") {
-      const el = pageElRefs.current.get(pageId);
-      if (el) {
-        const extracted = extractDomWordSpans(el, cameraRef.current.scale);
-        if (extracted.length > 0) {
-          wordSpansByPageRef.current.set(pageId, extracted);
-          return extracted;
+      if (docSource === "demo") {
+        const el = pageElRefs.current.get(pageId);
+        if (el) {
+          const extracted = extractDomWordSpans(el, cameraRef.current.scale);
+          if (extracted.length > 0) {
+            wordSpansByPageRef.current.set(pageId, extracted);
+            return extracted;
+          }
         }
       }
-    }
-    return [];
-  }, [docSource]);
+      return [];
+    },
+    [docSource],
+  );
 
   // Palm rejection & active pointer tracking
   const lastPenTimeRef = useRef<number>(0);
@@ -165,7 +207,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     lastY: number;
   } | null>(null);
 
-  // Active wet ink / live line-aware highlight state
   const activeStrokeRef = useRef<{
     pointerId: number;
     pointerType: string;
@@ -180,14 +221,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     previewHighlight: TextHighlight | null;
   } | null>(null);
 
-  // Active eraser sweep state
   const eraserRef = useRef<{
     pointerId: number;
     erasedStrokeIds: Set<string>;
     erasedHighlightIds: Set<string>;
   } | null>(null);
 
-  // Freeform page drag state
   const frameDragRef = useRef<{
     frameId: string;
     pointerId: number;
@@ -199,7 +238,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
   const framesById = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
 
-  // Initialize low-latency desynchronized 2D context for active wet ink
   useEffect(() => {
     const canvas = wetCanvasRef.current;
     if (!canvas) return;
@@ -256,7 +294,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     }
   }, [theme]);
 
-  // Re-render committed layer whenever strokes, highlights, frames, camera, or theme changes
   useEffect(() => {
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
@@ -298,7 +335,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     return () => window.removeEventListener("resize", onResize);
   }, [pulsingHighlightId, renderWetLayer, theme]);
 
-  // Spacebar temporary pan mode for PC mouse users
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -320,7 +356,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     };
   }, []);
 
-  // Native non-passive wheel listener for smooth Ctrl+scroll zoom & scroll panning
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -376,22 +411,43 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       current.snapped = true;
       current.stroke.snappedShape = shape;
 
-      let haloWorld = { x: shape.x2, y: shape.y2 };
+      // Gently nudge snapped text underlines below descenders & increase transparency
+      if (!current.isArrowMode && current.stroke.space === "page" && current.stroke.pageId) {
+        const words = getWordSpansForPage(current.stroke.pageId);
+        const match = matchPenUnderlineText(current.stroke, words);
+        if (match && match.rects.length > 0) {
+          const lineBottom = Math.max(...match.rects.map((r) => r.y + r.height));
+          const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
+          const avgY = (shape.y1 + shape.y2) / 2;
+          if (avgY < targetY) {
+            const deltaY = Math.min(8, targetY - avgY);
+            current.stroke.snappedShape = {
+              ...shape,
+              y1: shape.y1 + deltaY,
+              y2: shape.y2 + deltaY,
+            };
+          }
+          current.stroke.opacity = UNDERLINE_OPACITY;
+        }
+      }
+
+      const finalShape = current.stroke.snappedShape!;
+      let haloWorld = { x: finalShape.x2, y: finalShape.y2 };
       if (current.stroke.space === "page" && current.stroke.pageId) {
         const frame = framesRef.current.find((f) => f.id === current.stroke.pageId);
         if (frame) {
-          haloWorld = pageLocalToWorld(shape.x2, shape.y2, frame);
+          haloWorld = pageLocalToWorld(finalShape.x2, finalShape.y2, frame);
         }
       }
       current.snapHaloWorld = haloWorld;
       onStatusHint(
-        shape.kind === "arrow"
+        finalShape.kind === "arrow"
           ? "QuickShape: Arrow snapped — drag to aim"
           : "QuickShape: Straight underline snapped",
       );
       renderWetLayer();
     }, QUICKSHAPE_DWELL_MS);
-  }, [freehandPen, onStatusHint, renderWetLayer]);
+  }, [freehandPen, getWordSpansForPage, onStatusHint, renderWetLayer]);
 
   const sweepEraseAt = useCallback(
     (wx: number, wy: number) => {
@@ -405,7 +461,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         if (hitTestStroke(wx, wy, stroke, framesById, radius)) {
           eraser.erasedStrokeIds.add(stroke.id);
           changed = true;
-          // Also erase any pen-underline highlight linked solely to this ink stroke
           for (const hl of highlightsRef.current) {
             if (hl.linkedStrokeIds.includes(stroke.id)) {
               eraser.erasedHighlightIds.add(hl.id);
@@ -482,7 +537,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     };
   };
 
-  const updateLineAwareHighlightPreview = (active: NonNullable<typeof activeStrokeRef.current>) => {
+  const updateLineAwareHighlightPreview = (
+    active: NonNullable<typeof activeStrokeRef.current>,
+  ) => {
     if (!active.isLineAwareHighlight || !active.stroke.pageId) return;
     const words = getWordSpansForPage(active.stroke.pageId);
     const match = matchLineAwareHighlight(active.stroke.points, words);
@@ -507,7 +564,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = viewportRef.current;
     if (!el) return;
-    if ((e.target as HTMLElement).closest(".paper-drag-bar")) return;
+    if (
+      (e.target as HTMLElement).closest(
+        ".paper-drag-bar, .margin-callout-card, .sticky-note-card, .sticky-folded-tab, .quick-callout-pill",
+      )
+    ) {
+      return;
+    }
 
     const now = performance.now();
     const rect = el.getBoundingClientRect();
@@ -595,20 +658,47 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
     }
 
-    // 4. START INK / HIGHLIGHT / ARROW STROKE
-    el.setPointerCapture(e.pointerId);
     const world = screenToWorld(sx, sy, cameraRef.current);
+
+    // 4. STICKY NOTE TOOL -> Drop a tactile foldable sticky anywhere on text or margins
+    if (activeTool === "sticky") {
+      onCreateStickyAtWorld(world.x, world.y);
+      return;
+    }
+
+    // 5. MARGIN CALLOUT TOOL -> Anchor to highlight under click, or exact line on page
+    if (activeTool === "callout") {
+      const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 16);
+      if (!hitPage) {
+        onStatusHint("Click any line or highlight on a page to attach a Margin Note");
+        window.setTimeout(() => onStatusHint(null), 2200);
+        return;
+      }
+      const existingHl = highlightsRef.current.find(
+        (h) =>
+          h.pageId === hitPage.id &&
+          hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 12),
+      );
+      if (existingHl) {
+        onCreateCalloutAtHighlight(existingHl);
+      } else {
+        const local = worldToPageLocal(world.x, world.y, hitPage);
+        onCreateCalloutAtPoint(hitPage.id, local.x, local.y);
+      }
+      return;
+    }
+
+    // 6. START INK / HIGHLIGHT / ARROW STROKE
+    el.setPointerCapture(e.pointerId);
     const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 16);
 
     const isArrowMode = activeTool === "arrow";
     const inkTool: InkToolKind =
       activeTool === "highlighter"
         ? "highlighter"
-        : activeTool === "pencil"
-          ? "pencil"
-          : activeTool === "fine-pen"
-            ? "fine-pen"
-            : "pen";
+        : pencilMode === "thin"
+          ? "fine-pen"
+          : "pencil";
 
     const isLineAwareHighlight =
       inkTool === "highlighter" && !freehandHighlighter && Boolean(hitPage);
@@ -620,7 +710,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       tool: inkTool,
       color: strokeColor,
       size: strokeSize,
-      opacity: inkTool === "highlighter" ? 0.36 : inkTool === "pencil" ? 0.8 : 0.96,
+      opacity:
+        inkTool === "highlighter"
+          ? 0.36
+          : isArrowMode
+            ? 0.92
+            : inkTool === "pencil"
+              ? 0.72
+              : 0.76,
       points: [],
       createdAt: new Date().toISOString(),
     };
@@ -671,7 +768,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
-    // Touch pinch-zoom
     if (e.pointerType === "touch" && activeTouchesRef.current.has(e.pointerId)) {
       activeTouchesRef.current.set(e.pointerId, { x: sx, y: sy });
 
@@ -696,7 +792,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
     }
 
-    // Active pan drag
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
       const dx = sx - panDragRef.current.lastX;
       const dy = sy - panDragRef.current.lastY;
@@ -707,7 +802,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
-    // Active eraser sweep
     if (eraserRef.current && eraserRef.current.pointerId === e.pointerId) {
       const coalesced = e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent];
       for (const ce of coalesced) {
@@ -717,7 +811,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
-    // Active ink / highlight stroke
     const active = activeStrokeRef.current;
     if (!active || active.pointerId !== e.pointerId) return;
 
@@ -811,10 +904,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
       if (active.isLineAwareHighlight) {
         if (active.previewHighlight) {
-          // Commit clean word-height TextHighlight (no messy raw freehand blob!)
           onCommitInkAndHighlight(null, active.previewHighlight);
+          flashRecentHighlight(active.previewHighlight);
         } else if (active.stroke.points.length > 3) {
-          // Swept over blank non-text area (e.g., diagram/image) — fall back gracefully to slim ink stroke
           onCommitInkAndHighlight(active.stroke, null);
         }
         renderWetLayer();
@@ -823,40 +915,73 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
       const shape = active.stroke.snappedShape;
       const validArrow = !shape || Math.hypot(shape.x2 - shape.x1, shape.y2 - shape.y1) >= 12;
-
-      // Ignore tiny accidental single-tap dots in freehand highlighter mode
       const isTinyTapDot =
         active.stroke.tool === "highlighter" && !shape && active.stroke.points.length < 3;
 
       if (validArrow && !isTinyTapDot && active.stroke.points.length > 0) {
         let capturedHighlight: TextHighlight | null = null;
+        let finalStroke = active.stroke;
 
-        // Automatically capture underlined text when underlining with Pen / Fine Pen / Pencil
+        // Match underlines against page text, increase transparency & shift slightly beneath descenders
         if (
           !active.isArrowMode &&
-          active.stroke.space === "page" &&
-          active.stroke.pageId &&
-          active.stroke.tool !== "highlighter"
+          finalStroke.space === "page" &&
+          finalStroke.pageId &&
+          finalStroke.tool !== "highlighter"
         ) {
-          const words = getWordSpansForPage(active.stroke.pageId);
-          const match = matchPenUnderlineText(active.stroke, words);
+          const matchedPageId = finalStroke.pageId;
+          const words = getWordSpansForPage(matchedPageId);
+          const match = matchPenUnderlineText(finalStroke, words);
           if (match) {
+            const lineBottom = Math.max(...match.rects.map((r) => r.y + r.height));
+            const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
+
+            let avgY = 0;
+            if (finalStroke.snappedShape) {
+              avgY = (finalStroke.snappedShape.y1 + finalStroke.snappedShape.y2) / 2;
+            } else {
+              avgY =
+                finalStroke.points.reduce((acc, p) => acc + p.y, 0) /
+                Math.max(1, finalStroke.points.length);
+            }
+
+            const deltaY = avgY < targetY ? Math.min(8, targetY - avgY) : 0;
+            finalStroke = {
+              ...finalStroke,
+              opacity: UNDERLINE_OPACITY,
+              points:
+                deltaY > 0
+                  ? finalStroke.points.map((p) => ({ ...p, y: p.y + deltaY }))
+                  : finalStroke.points,
+              snappedShape:
+                finalStroke.snappedShape && deltaY > 0
+                  ? {
+                      ...finalStroke.snappedShape,
+                      y1: finalStroke.snappedShape.y1 + deltaY,
+                      y2: finalStroke.snappedShape.y2 + deltaY,
+                    }
+                  : finalStroke.snappedShape,
+            };
+
             capturedHighlight = {
               id: makeId("hl"),
-              pageId: active.stroke.pageId,
+              pageId: matchedPageId,
               rects: match.rects,
               exactText: match.exactText,
               contextBefore: match.contextBefore,
               contextAfter: match.contextAfter,
               source: "pen-underline",
-              linkedStrokeIds: [active.stroke.id],
-              color: active.stroke.color,
+              linkedStrokeIds: [finalStroke.id],
+              color: finalStroke.color,
               createdAt: new Date().toISOString(),
             };
           }
         }
 
-        onCommitInkAndHighlight(active.stroke, capturedHighlight);
+        onCommitInkAndHighlight(finalStroke, capturedHighlight);
+        if (capturedHighlight) {
+          flashRecentHighlight(capturedHighlight);
+        }
       }
       renderWetLayer();
     }
@@ -914,9 +1039,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       ? "grab"
       : activeTool === "eraser"
         ? "eraser"
-        : "draw";
+        : activeTool === "callout" || activeTool === "sticky"
+          ? "place"
+          : "draw";
 
-  // Viewport culling helper for PDF virtualization (render visible pages + generous 1.2x buffer)
   const isFrameVisible = (frame: PageFrame): boolean => {
     const top = frame.y * camera.scale + camera.y;
     const bottom = (frame.y + frame.height) * camera.scale + camera.y;
@@ -932,6 +1058,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     );
   };
 
+  // Position of the subtle "+ Margin Note" quick-attach pill beside a freshly marked line
+  const quickPillPos = useMemo(() => {
+    if (!recentHighlight || recentHighlight.rects.length === 0) return null;
+    const frame = framesById.get(recentHighlight.pageId);
+    if (!frame) return null;
+    const first = recentHighlight.rects[0]!;
+    const last = recentHighlight.rects[recentHighlight.rects.length - 1]!;
+    const worldX = frame.x + last.x + last.width + 10;
+    const worldY = frame.y + first.y - 6;
+    return {
+      left: worldX * camera.scale + camera.x,
+      top: worldY * camera.scale + camera.y,
+    };
+  }, [camera.scale, camera.x, camera.y, framesById, recentHighlight]);
+
   return (
     <div
       ref={viewportRef}
@@ -944,7 +1085,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       onPointerCancel={finishPointer}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Screen-space positioned PageFrames — guarantees 1:1 native pixel crispness at 250%–500% zoom! */}
+      {/* Screen-space positioned PageFrames — crisp native text & PDF rendering at 250%–500% zoom */}
       <div className="canvas-world">
         {frames.map((frame) => {
           const screenLeft = frame.x * camera.scale + camera.x;
@@ -1013,6 +1154,46 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
       {/* Low-Latency Active Wet Ink Canvas (desynchronized: true) */}
       <canvas ref={wetCanvasRef} className="ink-layer ink-layer--wet" />
+
+      {/* Pass 3: Collision-Free Margin Callout Notes + Live Elastic Bézier Arrows */}
+      <MarginCalloutLayer
+        callouts={callouts}
+        highlights={highlights}
+        frames={frames}
+        camera={camera}
+        theme={theme}
+        inkColor={strokeColor}
+        onUpdateCallout={onUpdateCallout}
+        onDeleteCallout={onDeleteCallout}
+      />
+
+      {/* Pass 3: Tactile Foldable Sticky Notes */}
+      <StickyNoteLayer
+        stickies={stickies}
+        frames={frames}
+        camera={camera}
+        theme={theme}
+        inkColor={strokeColor}
+        onUpdateSticky={onUpdateSticky}
+        onDeleteSticky={onDeleteSticky}
+      />
+
+      {/* Quick one-tap "+ Margin Note" pill right beside a freshly highlighted/underlined line */}
+      {recentHighlight && quickPillPos && (
+        <button
+          type="button"
+          className="quick-callout-pill"
+          style={{ left: quickPillPos.left, top: quickPillPos.top }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => {
+            onCreateCalloutAtHighlight(recentHighlight);
+            setRecentHighlight(null);
+          }}
+        >
+          <MessageSquarePlus size={13} />
+          <span>Add Margin Note</span>
+        </button>
+      )}
     </div>
   );
 };

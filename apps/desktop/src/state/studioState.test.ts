@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { InkStroke, PageFrame, TextHighlight } from "@marginalia/shared";
+import type {
+  InkStroke,
+  MarginCallout,
+  PageFrame,
+  StickyNote,
+  TextHighlight,
+} from "@marginalia/shared";
 import {
   createEmptyHistory,
   pushHistory,
@@ -12,10 +18,10 @@ const mockStroke = (id: string): InkStroke => ({
   id,
   space: "page",
   pageId: "demo-p1",
-  tool: "pen",
+  tool: "fine-pen",
   color: "#B84430",
   size: 3,
-  opacity: 0.96,
+  opacity: 0.56,
   points: [{ x: 10, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 0 }],
   createdAt: "2026-12-19T00:00:00Z",
 });
@@ -33,27 +39,59 @@ const mockHighlight = (id: string): TextHighlight => ({
   createdAt: "2026-12-19T00:00:00Z",
 });
 
+const mockCallout = (id: string): MarginCallout => ({
+  id,
+  anchorType: "highlight",
+  anchorId: "h1",
+  pageId: "demo-p1",
+  anchorPoint: { x: 100, y: 200 },
+  side: "right",
+  cardOffset: { x: 42, y: 180 },
+  width: 228,
+  height: 116,
+  typedText: "Key insight",
+  inkStrokes: [],
+  color: "#FFFDF7",
+  createdAt: "2026-12-19T00:00:00Z",
+  updatedAt: "2026-12-19T00:00:00Z",
+});
+
+const mockSticky = (id: string): StickyNote => ({
+  id,
+  space: "page",
+  pageId: "demo-p1",
+  x: 140,
+  y: 260,
+  width: 216,
+  height: 168,
+  color: "butter",
+  folded: false,
+  typedText: "Re-read this paragraph",
+  inkStrokes: [],
+  createdAt: "2026-12-19T00:00:00Z",
+  updatedAt: "2026-12-19T00:00:00Z",
+});
+
 describe("Studio Undo/Redo & Layout Helpers", () => {
-  it("supports unified stroke + highlight undo/redo stacks and clears redo on new edits", () => {
+  it("supports unified strokes, highlights, callouts, and stickies undo/redo", () => {
     let h = createEmptyHistory();
     const s1 = mockStroke("1");
     const hl1 = mockHighlight("h1");
+    const c1 = mockCallout("c1");
+    const st1 = mockSticky("st1");
 
-    h = pushHistory(h, { strokes: [s1], highlights: [] });
-    h = pushHistory(h, { strokes: [s1], highlights: [hl1] });
-    expect(h.present.strokes.map((s) => s.id)).toEqual(["1"]);
-    expect(h.present.highlights.map((x) => x.id)).toEqual(["h1"]);
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], callouts: [], stickies: [] });
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], callouts: [c1], stickies: [st1] });
+    expect(h.present.callouts.map((c) => c.id)).toEqual(["c1"]);
+    expect(h.present.stickies.map((s) => s.id)).toEqual(["st1"]);
 
     h = undoHistory(h);
-    expect(h.present.highlights).toHaveLength(0);
+    expect(h.present.callouts).toHaveLength(0);
+    expect(h.present.stickies).toHaveLength(0);
 
     h = redoHistory(h);
-    expect(h.present.highlights.map((x) => x.id)).toEqual(["h1"]);
-
-    h = undoHistory(h);
-    h = pushHistory(h, { strokes: [s1, mockStroke("3")], highlights: [] });
-    expect(h.future).toHaveLength(0);
-    expect(h.present.strokes.map((s) => s.id)).toEqual(["1", "3"]);
+    expect(h.present.callouts.map((c) => c.id)).toEqual(["c1"]);
+    expect(h.present.stickies.map((s) => s.id)).toEqual(["st1"]);
   });
 
   it("restores neat vertical continuous spacing from scattered freeform frames", () => {

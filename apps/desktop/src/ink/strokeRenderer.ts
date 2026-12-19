@@ -137,7 +137,7 @@ export function drawInkStroke(
     ctx.globalAlpha = stroke.opacity;
   }
 
-  // Snapped QuickShape (ruler-straight underline or sleek notched-dart arrow)
+  // Snapped QuickShape (clean translucent underline or sleek notched-dart arrow)
   if (stroke.snappedShape) {
     const { kind, x1, y1, x2, y2 } = stroke.snappedShape;
     const sx1 = x1 + ox;
@@ -159,7 +159,6 @@ export function drawInkStroke(
       const headLen = Math.min(len * 0.42, Math.max(10, shaftWidth * 4.4));
       const spread = Math.PI / 6.5;
 
-      // Stop shaft cleanly inside the arrowhead base so round lineCap never bulges past the tip
       const shaftEndX = sx2 - Math.cos(angle) * (headLen * 0.72);
       const shaftEndY = sy2 - Math.sin(angle) * (headLen * 0.72);
 
@@ -171,7 +170,6 @@ export function drawInkStroke(
       ctx.lineTo(shaftEndX, shaftEndY);
       ctx.stroke();
 
-      // Sleek notched dart arrowhead with crisp tip landing exactly on (sx2, sy2)
       const leftX = sx2 - headLen * Math.cos(angle - spread);
       const leftY = sy2 - headLen * Math.sin(angle - spread);
       const rightX = sx2 - headLen * Math.cos(angle + spread);
@@ -191,8 +189,8 @@ export function drawInkStroke(
         stroke.tool === "highlighter"
           ? stroke.size * 2.4
           : stroke.tool === "fine-pen"
-            ? Math.max(1.2, stroke.size * 0.58)
-            : stroke.size * 0.92;
+            ? Math.max(1.35, stroke.size * 0.62)
+            : stroke.size * 0.86;
       ctx.lineCap = stroke.tool === "highlighter" ? "butt" : "round";
       ctx.lineJoin = "round";
       ctx.beginPath();
@@ -213,16 +211,14 @@ export function drawInkStroke(
 
   const isHighlighter = stroke.tool === "highlighter";
   const isPencil = stroke.tool === "pencil";
-  const isFinePen = stroke.tool === "fine-pen";
+  const isThinPencil = stroke.tool === "fine-pen";
 
-  // Subtle tilt widening only for pencil & freehand highlighter
   const avgTilt = averageTiltMagnitude(pts);
-  const tiltBoost = isPencil || isHighlighter ? 1 + Math.min(0.4, avgTilt / 95) : 1;
+  const tiltBoost = isPencil || isHighlighter ? 1 + Math.min(0.45, avgTilt / 90) : 1;
 
-  // Balanced pressure curve so HP Pen casual underlines are never overly thin hairlines
   const mappedPoints = pts.map((p) => {
-    const calibratedPressure = isFinePen
-      ? Math.max(0.15, p.pressure)
+    const calibratedPressure = isThinPencil
+      ? 0.36 + p.pressure * 0.64
       : isHighlighter
         ? 0.6
         : 0.44 + p.pressure * 0.56;
@@ -231,26 +227,24 @@ export function drawInkStroke(
 
   const baseSize = isHighlighter
     ? stroke.size * 2.35
-    : isFinePen
-      ? Math.max(1.4, stroke.size * 0.58)
-      : isPencil
-        ? stroke.size * 0.92
-        : stroke.size * 1.05;
+    : isThinPencil
+      ? Math.max(1.45, stroke.size * 0.62)
+      : stroke.size * 1.02;
 
   const outline = getStroke(mappedPoints, {
     size: baseSize * tiltBoost,
-    thinning: isHighlighter ? 0.04 : isFinePen ? 0.5 : isPencil ? 0.36 : 0.32,
-    smoothing: isHighlighter ? 0.45 : 0.62,
+    thinning: isHighlighter ? 0.04 : isThinPencil ? 0.36 : 0.34,
+    smoothing: isHighlighter ? 0.45 : 0.6,
     streamline: isHighlighter ? 0.55 : 0.5,
     easing: (t) => t,
     simulatePressure: false,
     start: {
       cap: true,
-      taper: isHighlighter ? 0 : baseSize * 1.1,
+      taper: isHighlighter ? 0 : baseSize * 1.0,
     },
     end: {
       cap: true,
-      taper: isHighlighter ? 0 : baseSize * 1.35,
+      taper: isHighlighter ? 0 : baseSize * 1.25,
     },
   });
 
@@ -297,18 +291,46 @@ export function renderCommittedAnnotations(
 
   const framesById = new Map(frames.map((f) => [f.id, f]));
 
-  // Draw line-aware word highlights first (underneath ink strokes)
   for (const hl of highlights) {
-    // Only visually fill highlights that came from highlighter (pen underlines already have their ink stroke!)
     if (hl.source === "mouse-highlight" || hl.linkedStrokeIds.length === 0) {
       drawTextHighlight(ctx, hl, framesById, theme, hl.id === pulsingHighlightId);
     } else if (hl.id === pulsingHighlightId) {
-      // Pulse ring when jumping to a pen-underlined passage from the Highlights drawer
       drawTextHighlight(ctx, hl, framesById, theme, true);
     }
   }
 
   for (const stroke of strokes) {
     drawInkStroke(ctx, stroke, framesById, theme);
+  }
+}
+
+/**
+ * Helper for rendering small embedded handwriting strokes inside a Margin Callout or Sticky Note.
+ */
+export function renderLocalInkCanvas(
+  canvas: HTMLCanvasElement,
+  strokes: InkStroke[],
+  theme: ThemeMode,
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = Math.max(1, canvas.clientWidth);
+  const cssH = Math.max(1, canvas.clientHeight);
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const emptyFrames = new Map<string, PageFrame>();
+  for (const stroke of strokes) {
+    drawInkStroke(ctx, stroke, emptyFrames, theme);
   }
 }

@@ -1,28 +1,30 @@
-import type { InkStroke, InkToolKind, PageFrame, TextHighlight } from "@marginalia/shared";
+import type {
+  InkStroke,
+  MarginCallout,
+  PageFrame,
+  StickyColor,
+  StickyNote,
+  TextHighlight,
+} from "@marginalia/shared";
+import type { ThemeAppearance, ThemeFamilyId } from "../styles/themes";
 
-export type ActiveTool = InkToolKind | "arrow" | "eraser" | "hand";
+export type PencilMode = "thin" | "graphite";
+export type ActiveTool =
+  | "pencil-tool"
+  | "highlighter"
+  | "arrow"
+  | "callout"
+  | "sticky"
+  | "eraser"
+  | "hand";
 export type DockEdge = "bottom" | "left" | "right";
-export type ThemeMode = "light" | "dark";
+export type ThemeMode = ThemeAppearance;
 export type BoardMode = "continuous" | "freeform";
 
 export interface InkPreset {
   color: string;
   label: string;
 }
-
-export const PEN_SWATCHES_LIGHT: InkPreset[] = [
-  { color: "#1F2328", label: "Deep Ink" },
-  { color: "#B84430", label: "Margin Crimson" },
-  { color: "#2457A6", label: "Fountain Cobalt" },
-  { color: "#296B4E", label: "Pine Ink" },
-];
-
-export const PEN_SWATCHES_DARK: InkPreset[] = [
-  { color: "#EDE8DF", label: "Chalk Ink" },
-  { color: "#E6735C", label: "Warm Vermilion" },
-  { color: "#6CA4F2", label: "Sky Cobalt" },
-  { color: "#6AD1A0", label: "Sage Ink" },
-];
 
 export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#F6D55C", label: "Warm Butter" },
@@ -31,9 +33,52 @@ export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#9CC9F8", label: "Sky Wash" },
 ];
 
+export const STICKY_PALETTE: Record<
+  StickyColor,
+  { bg: string; header: string; border: string; text: string; label: string }
+> = {
+  butter: {
+    bg: "#FBF3C6",
+    header: "#F4E59E",
+    border: "rgba(154, 128, 36, 0.28)",
+    text: "#2C2612",
+    label: "Warm Butter",
+  },
+  sage: {
+    bg: "#E0EFE3",
+    header: "#CCE2D1",
+    border: "rgba(56, 108, 72, 0.26)",
+    text: "#1B2E20",
+    label: "Soft Sage",
+  },
+  blush: {
+    bg: "#F9E2E6",
+    header: "#F1CDD4",
+    border: "rgba(152, 68, 86, 0.25)",
+    text: "#351A20",
+    label: "Muted Blush",
+  },
+  sky: {
+    bg: "#DFEBF8",
+    header: "#C9DDF3",
+    border: "rgba(44, 96, 152, 0.25)",
+    text: "#16293E",
+    label: "Sky Mist",
+  },
+  cream: {
+    bg: "#FAF5EC",
+    header: "#EFE6D6",
+    border: "rgba(122, 102, 74, 0.25)",
+    text: "#2A241C",
+    label: "Archival Cream",
+  },
+};
+
 export interface AnnotationSnapshot {
   strokes: InkStroke[];
   highlights: TextHighlight[];
+  callouts: MarginCallout[];
+  stickies: StickyNote[];
 }
 
 export interface HistoryState {
@@ -42,10 +87,25 @@ export interface HistoryState {
   future: AnnotationSnapshot[];
 }
 
+export interface StoredThemePrefs {
+  family: ThemeFamilyId;
+  appearance: ThemeAppearance;
+  dockEdge: DockEdge;
+}
+
 export function createEmptyHistory(
-  initial: AnnotationSnapshot = { strokes: [], highlights: [] },
+  initial: Partial<AnnotationSnapshot> = {},
 ): HistoryState {
-  return { past: [], present: initial, future: [] };
+  return {
+    past: [],
+    present: {
+      strokes: initial.strokes ?? [],
+      highlights: initial.highlights ?? [],
+      callouts: initial.callouts ?? [],
+      stickies: initial.stickies ?? [],
+    },
+    future: [],
+  };
 }
 
 export function pushHistory(history: HistoryState, next: AnnotationSnapshot): HistoryState {
