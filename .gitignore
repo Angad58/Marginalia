@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+.vite/
+apps/desktop/src-tauri/target/
+*.local
+.DS_Store
+Thumbs.db
+.marginalia-cache/

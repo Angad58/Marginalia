@@ -1,0 +1,16 @@
+{
+  "name": "marginalia-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:desktop": "npm run dev --workspace=@marginalia/desktop",
+    "dev:tauri": "npm run tauri:dev --workspace=@marginalia/desktop",
+    "build": "npm run build --workspace=@marginalia/shared && npm run build --workspace=@marginalia/desktop",
+    "typecheck": "npm run typecheck --workspace=@marginalia/shared && npm run typecheck --workspace=@marginalia/desktop",
+    "test": "npm run test --workspace=@marginalia/shared && npm run test --workspace=@marginalia/desktop"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@marginalia/chrome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "echo 'Chrome extension scheduled for Pass 4'"
+  }
+}

@@ -1,0 +1,69 @@
+/* Tactile Paper Studio — Design Tokens */
+
+:root,
+[data-theme="light"] {
+  --desk-bg: #f2efe8;
+  --desk-dot: rgba(94, 82, 64, 0.13);
+  --paper-bg: #fffdf8;
+  --paper-border: rgba(78, 66, 48, 0.11);
+  --paper-shadow:
+    0 1px 2px rgba(42, 34, 22, 0.06),
+    0 12px 34px rgba(42, 34, 22, 0.085),
+    0 2px 6px rgba(42, 34, 22, 0.04);
+  --paper-text: #1f2328;
+  --paper-muted: #6b655c;
+  --paper-rule: rgba(78, 66, 48, 0.14);
+
+  --chrome-bg: rgba(255, 253, 248, 0.86);
+  --chrome-bg-solid: #fffdf8;
+  --chrome-border: rgba(78, 66, 48, 0.13);
+  --chrome-shadow:
+    0 4px 20px rgba(38, 30, 18, 0.09),
+    0 1px 3px rgba(38, 30, 18, 0.06);
+  --chrome-text: #27241f;
+  --chrome-muted: #726c62;
+  --chrome-hover: rgba(78, 66, 48, 0.075);
+  --chrome-active-bg: #27241f;
+  --chrome-active-text: #fffdf8;
+
+  --accent: #b84430;
+  --accent-soft: rgba(184, 68, 48, 0.13);
+  --snap-halo: rgba(214, 146, 44, 0.85);
+  --pen-badge-bg: rgba(45, 114, 86, 0.12);
+  --pen-badge-text: #236349;
+
+  --font-ui: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-book: "Georgia", "Cambria", "Iowan Old Style", "Times New Roman", serif;
+  --font-mono: "Cascadia Code", "Consolas", monospace;
+}
+
+[data-theme="dark"] {
+  --desk-bg: #15171c;
+  --desk-dot: rgba(215, 210, 198, 0.09);
+  --paper-bg: #1e2128;
+  --paper-border: rgba(255, 250, 240, 0.08);
+  --paper-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.35),
+    0 18px 42px rgba(0, 0, 0, 0.45);
+  --paper-text: #e9e4da;
+  --paper-muted: #98938a;
+  --paper-rule: rgba(255, 250, 240, 0.1);
+
+  --chrome-bg: rgba(28, 31, 38, 0.88);
+  --chrome-bg-solid: #1c1f26;
+  --chrome-border: rgba(255, 250, 240, 0.11);
+  --chrome-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+  --chrome-text: #ece7dd;
+  --chrome-muted: #9d988e;
+  --chrome-hover: rgba(255, 250, 240, 0.08);
+  --chrome-active-bg: #ece7dd;
+  --chrome-active-text: #15171c;
+
+  --accent: #e06d57;
+  --accent-soft: rgba(224, 109, 87, 0.18);
+  --snap-halo: rgba(242, 184, 75, 0.9);
+  --pen-badge-bg: rgba(78, 186, 138, 0.16);
+  --pen-badge-text: #72d9a8;
+}
