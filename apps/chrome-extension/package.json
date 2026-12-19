@@ -4,6 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "echo 'Chrome extension scheduled for Pass 4'"
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@marginalia/shared": "*",
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.2.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.313",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
   }
 }

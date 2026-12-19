@@ -268,11 +268,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                   <button
                     type="button"
                     className={`card-icon-btn sticky-icon-btn ${sketchMode ? "card-icon-btn--active" : ""}`}
-                    title={
-                      sketchMode
-                        ? "Switch back to typing (HP Pen always writes)"
-                        : "Handwrite with mouse (HP Pen always writes)"
-                    }
+                    title={sketchMode ? "Switch to typing mode" : "Switch to pencil mode"}
                     onClick={() => toggleSketch(sticky.id)}
                   >
                     <PenTool size={12} />
@@ -320,17 +316,17 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                 strokes={sticky.inkStrokes}
                 inkColor="#27241F"
                 theme={theme}
-                mouseDrawEnabled={sketchMode}
-                onAddStroke={(stroke: InkStroke) =>
+                pencilModeActive={sketchMode}
+                onChangeStrokes={(nextStrokes: InkStroke[]) =>
                   onUpdateSticky(sticky.id, {
-                    inkStrokes: [...sticky.inkStrokes, stroke],
+                    inkStrokes: nextStrokes,
                     updatedAt: new Date().toISOString(),
                   })
                 }
               >
                 <textarea
                   className="sticky-textarea"
-                  placeholder="Jot a sticky note… (or write with HP Pen)"
+                  placeholder={sticky.inkStrokes.length > 0 ? "" : "Write a note or write with pencil"}
                   value={sticky.typedText}
                   onChange={(e) =>
                     onUpdateSticky(sticky.id, {

@@ -259,21 +259,22 @@ export function extractDomWordSpans(
   pageEl: HTMLElement,
   currentScale: number,
 ): TextWordSpan[] {
+  const ownerDoc = pageEl.ownerDocument;
   const pageRect = pageEl.getBoundingClientRect();
   const scale = Math.max(0.05, currentScale);
   const spans: TextWordSpan[] = [];
 
-  const walker = document.createTreeWalker(pageEl, NodeFilter.SHOW_TEXT, {
+  const walker = ownerDoc.createTreeWalker(pageEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       const parent = node.parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
-      if (parent.closest(".paper-drag-bar")) return NodeFilter.FILTER_REJECT;
+      if (parent.closest(".paper-drag-bar, style, script")) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });
 
-  const range = document.createRange();
+  const range = ownerDoc.createRange();
   let node: Node | null;
   let index = 0;
 

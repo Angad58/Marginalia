@@ -1,3 +1,4 @@
+mod bridge;
 mod storage;
 
 use serde::Serialize;
@@ -44,6 +45,7 @@ fn save_document_bundle(
     view_state_json: Option<String>,
     device_id: String,
     pdf_bytes: Option<Vec<u8>>,
+    snapshot_html: Option<String>,
 ) -> Result<(), String> {
     storage::save_bundle(
         &PathBuf::from(library_dir),
@@ -57,6 +59,7 @@ fn save_document_bundle(
         view_state_json.as_deref(),
         &device_id,
         pdf_bytes.as_deref(),
+        snapshot_html.as_deref(),
     )
 }
 
@@ -77,6 +80,10 @@ fn list_library_documents(library_dir: String) -> Result<Vec<String>, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            bridge::spawn_clip_bridge(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_app_info,
             save_document_bundle,

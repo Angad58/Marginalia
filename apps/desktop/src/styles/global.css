@@ -1145,6 +1145,13 @@ body,
   flex: 1;
   min-height: 76px;
   display: flex;
+  touch-action: none;
+}
+
+.callout-body--pencil .callout-textarea,
+.callout-body--pencil .sticky-textarea {
+  pointer-events: none;
+  user-select: none;
 }
 
 .callout-textarea,
@@ -1161,6 +1168,7 @@ body,
   line-height: 1.48;
   padding: 8px 10px;
   user-select: text;
+  touch-action: none;
 }
 
 .callout-textarea::placeholder,

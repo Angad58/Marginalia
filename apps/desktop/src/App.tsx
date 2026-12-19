@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookMarked,
   BookOpen,
+  ExternalLink,
   FileUp,
   LayoutGrid,
   Maximize2,
@@ -16,6 +17,7 @@ import {
   solveMarginSlot,
   zoomCameraAtScreenPoint,
   type CameraState,
+  type ClipPayload,
   type DocumentMeta,
   type InkStroke,
   type MarginCallout,
@@ -44,11 +46,14 @@ import {
   type StoredThemePrefs,
 } from "./state/studioState";
 import {
+  base64ToUint8Array,
   getDeviceId,
   getLastOpenedDocId,
   loadDocumentBundle,
   saveDocumentBundle,
   setLastOpenedDocId,
+  subscribeToIncomingClips,
+  type IncomingPdfClip,
 } from "./storage/libraryBridge";
 import {
   getThemeFamily,
@@ -112,6 +117,7 @@ export function App() {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | undefined>(undefined);
   const [pdfPageBaseScales, setPdfPageBaseScales] = useState<Record<string, number>>({});
+  const [snapshotHtml, setSnapshotHtml] = useState<string | undefined>(undefined);
   const [frames, setFrames] = useState<PageFrame[]>(INITIAL_DEMO_FRAMES);
   const [savedFreeformFrames, setSavedFreeformFrames] = useState<PageFrame[] | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -201,11 +207,19 @@ export function App() {
           setPdfDoc(loaded.pdf);
           setPdfBytes(bundle.pdfBytes);
           setPdfPageBaseScales(loaded.pageBaseScales);
+          setSnapshotHtml(undefined);
           setFrames(bundle.frames.length === loaded.frames.length ? bundle.frames : loaded.frames);
+        } else if (bundle.meta.source === "web" && bundle.snapshotHtml) {
+          setPdfDoc(null);
+          setPdfBytes(undefined);
+          setPdfPageBaseScales({});
+          setSnapshotHtml(bundle.snapshotHtml);
+          setFrames(bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES);
         } else {
           setPdfDoc(null);
           setPdfBytes(undefined);
           setPdfPageBaseScales({});
+          setSnapshotHtml(undefined);
           setFrames(bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES);
         }
 
@@ -259,13 +273,14 @@ export function App() {
           updatedAt: now,
         },
         pdfBytes,
+        snapshotHtml,
       }).catch(() => {
         // Ignore transient write errors
       });
     }, 420);
 
     return () => window.clearTimeout(timer);
-  }, [boardMode, camera, docMeta, frames, history.present, hydrated, pdfBytes]);
+  }, [boardMode, camera, docMeta, frames, history.present, hydrated, pdfBytes, snapshotHtml]);
 
   const activeColor = activeTool === "highlighter" ? highlighterColor : penColor;
 
@@ -301,6 +316,7 @@ export function App() {
       });
       setPdfBytes(bytes);
       setPdfPageBaseScales(loaded.pageBaseScales);
+      setSnapshotHtml(undefined);
       setDocMeta(nextMeta);
       setFrames(loaded.frames);
       setSavedFreeformFrames(null);
@@ -319,6 +335,107 @@ export function App() {
     }
   }, []);
 
+  const handleIncomingHtmlClip = useCallback((payload: ClipPayload) => {
+    const docId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = new Date().toISOString();
+    const frozenWidth = Math.max(680, Math.min(1200, Math.round(payload.frozenWidth || 920)));
+    const initialFrames: PageFrame[] = [
+      {
+        id: `${docId}-p1`,
+        index: 0,
+        x: 0,
+        y: 0,
+        width: frozenWidth,
+        height: 1600,
+        locked: true,
+      },
+    ];
+    const nextMeta: DocumentMeta = {
+      id: docId,
+      title: payload.title || "Clipped Article",
+      source: "web",
+      sourceUrl: payload.sourceUrl,
+      captureMode: payload.captureMode,
+      pageCount: 1,
+      tags: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setPdfDoc((prev) => {
+      void prev?.cleanup();
+      return null;
+    });
+    setPdfBytes(undefined);
+    setPdfPageBaseScales({});
+    setSnapshotHtml(payload.html);
+    setDocMeta(nextMeta);
+    setFrames(initialFrames);
+    setSavedFreeformFrames(null);
+    setBoardMode("continuous");
+    setHistory(createEmptyHistory());
+    setCamera(
+      computeReadingWidthCamera(initialFrames, window.innerWidth, window.innerHeight, 0.24),
+    );
+    setLastOpenedDocId(docId);
+    setStatusHint(`Clipped “${nextMeta.title}” from Chrome`);
+    window.setTimeout(() => setStatusHint(null), 2600);
+  }, []);
+
+  const handleIncomingPdfClip = useCallback(async (payload: IncomingPdfClip) => {
+    try {
+      const bytes = base64ToUint8Array(payload.pdfBase64);
+      const docId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const loaded = await loadPdfFromBytes(docId, bytes);
+      const now = new Date().toISOString();
+      const nextMeta: DocumentMeta = {
+        id: docId,
+        title: payload.title || "Clipped PDF",
+        source: "pdf",
+        sourceUrl: payload.sourceUrl,
+        pageCount: loaded.frames.length,
+        tags: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setPdfDoc((prev) => {
+        void prev?.cleanup();
+        return loaded.pdf;
+      });
+      setPdfBytes(bytes);
+      setPdfPageBaseScales(loaded.pageBaseScales);
+      setSnapshotHtml(undefined);
+      setDocMeta(nextMeta);
+      setFrames(loaded.frames);
+      setSavedFreeformFrames(null);
+      setBoardMode("continuous");
+      setHistory(createEmptyHistory());
+      setCamera(
+        computeReadingWidthCamera(loaded.frames, window.innerWidth, window.innerHeight, 0.26),
+      );
+      setLastOpenedDocId(docId);
+      setStatusHint(`Clipped PDF “${nextMeta.title}” (${loaded.frames.length} pages)`);
+      window.setTimeout(() => setStatusHint(null), 2600);
+    } catch {
+      setStatusHint("Could not load clipped PDF from Chrome");
+      window.setTimeout(() => setStatusHint(null), 3000);
+    }
+  }, []);
+
+  // Listen for live Chrome Extension clips (Tauri bridge OR Vite dev bridge)
+  useEffect(() => {
+    return subscribeToIncomingClips(handleIncomingHtmlClip, (pdfClip) => {
+      void handleIncomingPdfClip(pdfClip);
+    });
+  }, [handleIncomingHtmlClip, handleIncomingPdfClip]);
+
+  const handleResizeFrameHeight = useCallback((frameId: string, height: number) => {
+    setFrames((prev) =>
+      prev.map((f) => (f.id === frameId && Math.abs(f.height - height) > 6 ? { ...f, height } : f)),
+    );
+  }, []);
+
   const openDemoEssay = useCallback(async () => {
     setPdfDoc((prev) => {
       void prev?.cleanup();
@@ -326,6 +443,7 @@ export function App() {
     });
     setPdfBytes(undefined);
     setPdfPageBaseScales({});
+    setSnapshotHtml(undefined);
     setLastOpenedDocId(DEMO_DOC_ID);
 
     const saved = await loadDocumentBundle(DEMO_DOC_ID);
@@ -833,7 +951,7 @@ export function App() {
           <FileUp size={14} />
           <span>Open PDF</span>
         </button>
-        {docMeta.source === "pdf" && (
+        {docMeta.source !== "demo" && (
           <button
             type="button"
             className="chrome-btn"
@@ -847,6 +965,18 @@ export function App() {
         <span className="doc-title" title={docMeta.title}>
           {docMeta.title}
         </span>
+        {docMeta.sourceUrl && (
+          <a
+            href={docMeta.sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="chrome-btn"
+            style={{ padding: "0 6px" }}
+            title={`Original source: ${docMeta.sourceUrl}`}
+          >
+            <ExternalLink size={13} />
+          </a>
+        )}
       </header>
 
       {/* Quiet Top-Right Controls & Clean Paired Theme Picker */}
@@ -912,9 +1042,11 @@ export function App() {
 
       {/* Expandable 2D Reading Canvas, HP Pen Engine, Margin Callouts & Foldable Stickies */}
       <ReadingCanvas
-        docSource={docMeta.source === "pdf" ? "pdf" : "demo"}
+        docSource={docMeta.source}
         pdfDoc={pdfDoc}
         pdfPageBaseScales={pdfPageBaseScales}
+        snapshotHtml={snapshotHtml}
+        onResizeFrameHeight={handleResizeFrameHeight}
         frames={frames}
         onMoveFrame={handleMoveFrame}
         strokes={history.present.strokes}
@@ -936,6 +1068,7 @@ export function App() {
         activeTool={activeTool}
         pencilMode={pencilMode}
         strokeColor={activeColor}
+        noteInkColor={penColor}
         strokeSize={strokeSize}
         freehandHighlighter={freehandHighlighter}
         freehandPen={freehandPen}

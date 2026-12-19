@@ -15,6 +15,7 @@ pub struct LoadedBundle {
     pub stickies_json: Option<String>,
     pub view_state_json: Option<String>,
     pub pdf_bytes: Option<Vec<u8>>,
+    pub snapshot_html: Option<String>,
 }
 
 /// Writes bytes atomically using a temporary file + fsync + rename so cloud sync tools
@@ -64,6 +65,7 @@ pub fn save_bundle(
     view_state_json: Option<&str>,
     device_id: &str,
     pdf_bytes: Option<&[u8]>,
+    snapshot_html: Option<&str>,
 ) -> Result<(), String> {
     let dir = bundle_dir(library_dir, doc_id);
     let ann_dir = dir.join("annotations");
@@ -88,6 +90,13 @@ pub fn save_bundle(
         let pdf_path = dir.join("source.pdf");
         if !pdf_path.exists() {
             write_atomic(&pdf_path, bytes)?;
+        }
+    }
+
+    if let Some(html) = snapshot_html {
+        let snap_path = dir.join("snapshot").join("index.html");
+        if !snap_path.exists() {
+            write_atomic(&snap_path, html.as_bytes())?;
         }
     }
 
@@ -116,6 +125,7 @@ pub fn load_bundle(
         .collect::<String>();
     let view_state_json = fs::read_to_string(dir.join(format!("view-state.{safe_device}.json"))).ok();
     let pdf_bytes = fs::read(dir.join("source.pdf")).ok();
+    let snapshot_html = fs::read_to_string(dir.join("snapshot").join("index.html")).ok();
 
     Ok(LoadedBundle {
         doc_id: doc_id.to_string(),
@@ -127,6 +137,7 @@ pub fn load_bundle(
         stickies_json,
         view_state_json,
         pdf_bytes,
+        snapshot_html,
     })
 }
 
@@ -170,6 +181,7 @@ mod tests {
             Some(r#"{"deviceId":"pc","scale":1.2}"#),
             "pc",
             Some(b"%PDF-1.7 test"),
+            Some("<html><body>Clipped</body></html>"),
         )
         .expect("save should succeed");
 
@@ -178,6 +190,7 @@ mod tests {
         assert!(loaded_pc.callouts_json.unwrap().contains("c1"));
         assert!(loaded_pc.stickies_json.unwrap().contains("st1"));
         assert_eq!(loaded_pc.pdf_bytes.unwrap(), b"%PDF-1.7 test");
+        assert!(loaded_pc.snapshot_html.unwrap().contains("Clipped"));
 
         let loaded_laptop =
             load_bundle(&tmp, "doc-1", "hp-laptop").expect("load laptop should succeed");

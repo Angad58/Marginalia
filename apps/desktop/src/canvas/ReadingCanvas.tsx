@@ -23,6 +23,7 @@ import { MarginCalloutLayer } from "../annotations/MarginCalloutLayer";
 import { StickyNoteLayer } from "../annotations/StickyNoteLayer";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
+import { WebSnapshotView } from "../documents/WebSnapshotView";
 import {
   drawInkStroke,
   drawTextHighlight,
@@ -38,9 +39,11 @@ import {
 import type { ActiveTool, BoardMode, PencilMode, ThemeMode } from "../state/studioState";
 
 interface ReadingCanvasProps {
-  docSource: "demo" | "pdf";
+  docSource: "demo" | "pdf" | "web";
   pdfDoc: PDFDocumentProxy | null;
   pdfPageBaseScales: Record<string, number>;
+  snapshotHtml?: string;
+  onResizeFrameHeight?: (frameId: string, height: number) => void;
   frames: PageFrame[];
   onMoveFrame: (frameId: string, x: number, y: number) => void;
   strokes: InkStroke[];
@@ -62,6 +65,7 @@ interface ReadingCanvasProps {
   activeTool: ActiveTool;
   pencilMode: PencilMode;
   strokeColor: string;
+  noteInkColor: string;
   strokeSize: number;
   freehandHighlighter: boolean;
   freehandPen: boolean;
@@ -90,6 +94,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   docSource,
   pdfDoc,
   pdfPageBaseScales,
+  snapshotHtml,
+  onResizeFrameHeight,
   frames,
   onMoveFrame,
   strokes,
@@ -111,6 +117,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   activeTool,
   pencilMode,
   strokeColor,
+  noteInkColor,
   strokeSize,
   freehandHighlighter,
   freehandPen,
@@ -165,7 +172,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
   useEffect(() => {
     wordSpansByPageRef.current.clear();
-  }, [docSource, pdfDoc]);
+  }, [docSource, pdfDoc, snapshotHtml]);
 
   const handlePdfWordsExtracted = useCallback((pageId: string, spans: TextWordSpan[]) => {
     wordSpansByPageRef.current.set(pageId, spans);
@@ -1133,6 +1140,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   isVisible={visible}
                   onWordSpansExtracted={handlePdfWordsExtracted}
                 />
+              ) : docSource === "web" && snapshotHtml ? (
+                <WebSnapshotView
+                  pageId={frame.id}
+                  html={snapshotHtml}
+                  frozenWidth={frame.width}
+                  frameHeight={frame.height}
+                  zoomScale={camera.scale}
+                  onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
+                  onWordSpansExtracted={handlePdfWordsExtracted}
+                />
               ) : (
                 <div
                   style={{
@@ -1162,7 +1179,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         frames={frames}
         camera={camera}
         theme={theme}
-        inkColor={strokeColor}
+        inkColor={noteInkColor}
         onUpdateCallout={onUpdateCallout}
         onDeleteCallout={onDeleteCallout}
       />
@@ -1173,7 +1190,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         frames={frames}
         camera={camera}
         theme={theme}
-        inkColor={strokeColor}
+        inkColor={noteInkColor}
         onUpdateSticky={onUpdateSticky}
         onDeleteSticky={onDeleteSticky}
       />

@@ -261,11 +261,7 @@ export const MarginCalloutLayer: React.FC<MarginCalloutLayerProps> = ({
                     <button
                       type="button"
                       className={`card-icon-btn ${sketchMode ? "card-icon-btn--active" : ""}`}
-                      title={
-                        sketchMode
-                          ? "Switch back to typing (HP Pen always writes)"
-                          : "Draw with mouse inside this note (HP Pen always writes)"
-                      }
+                      title={sketchMode ? "Switch to typing mode" : "Switch to pencil mode"}
                       onClick={() => toggleSketch(callout.id)}
                     >
                       <PenTool size={12} />
@@ -300,17 +296,17 @@ export const MarginCalloutLayer: React.FC<MarginCalloutLayerProps> = ({
                   strokes={callout.inkStrokes}
                   inkColor={inkColor}
                   theme={theme}
-                  mouseDrawEnabled={sketchMode}
-                  onAddStroke={(stroke: InkStroke) =>
+                  pencilModeActive={sketchMode}
+                  onChangeStrokes={(nextStrokes: InkStroke[]) =>
                     onUpdateCallout(callout.id, {
-                      inkStrokes: [...callout.inkStrokes, stroke],
+                      inkStrokes: nextStrokes,
                       updatedAt: new Date().toISOString(),
                     })
                   }
                 >
                   <textarea
                     className="callout-textarea"
-                    placeholder="Write a margin note… (or handwrite with HP Pen)"
+                    placeholder={callout.inkStrokes.length > 0 ? "" : "Write a note or write with pencil"}
                     value={callout.typedText}
                     rows={3}
                     onChange={(e) =>

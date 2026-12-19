@@ -1,10 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { marginaliaClipBridgePlugin } from "./vite-clip-bridge";
 
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), marginaliaClipBridgePlugin()],
   clearScreen: false,
   server: {
     port: 1420,

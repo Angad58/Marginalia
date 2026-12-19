@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Clip to Marginalia</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="popup-root">
+      <header class="popup-header">
+        <div class="brand">
+          <span class="brand-nib">M</span>
+          <span class="brand-name">Marginalia</span>
+        </div>
+        <span id="status-badge" class="status-badge status-badge--checking">Checking…</span>
+      </header>
+
+      <section class="mode-section">
+        <div class="section-label">Capture Style</div>
+        <label class="mode-option">
+          <input type="radio" name="captureMode" value="exact" checked />
+          <span class="mode-text">
+            <strong>Exact Visual Snapshot</strong>
+            <span>Keeps your Chrome fonts, layout &amp; theme</span>
+          </span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="captureMode" value="clean-paper" />
+          <span class="mode-text">
+            <strong>Clean Paper Mode</strong>
+            <span>Strips sidebars into calm book typography</span>
+          </span>
+        </label>
+      </section>
+
+      <label class="clutter-toggle">
+        <input type="checkbox" id="strip-clutter" />
+        <span>Extra Clutter / Ad Strip</span>
+      </label>
+
+      <button type="button" id="clip-btn" class="clip-btn">Clip to Marginalia</button>
+
+      <p id="feedback-msg" class="feedback-msg" aria-live="polite"></p>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

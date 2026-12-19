@@ -1,15 +1,15 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { InkStroke } from "@marginalia/shared";
 import { renderLocalInkCanvas } from "../ink/strokeRenderer";
 import type { ThemeMode } from "../state/studioState";
 
 interface MiniInkPadProps {
   strokes: InkStroke[];
-  onAddStroke: (stroke: InkStroke) => void;
+  onChangeStrokes: (next: InkStroke[]) => void;
   inkColor: string;
   theme: ThemeMode;
-  /** When true, mouse drags also draw ink; HP Pen ALWAYS writes directly on contact */
-  mouseDrawEnabled: boolean;
+  /** True when user explicitly toggles Pencil mode on the note card */
+  pencilModeActive: boolean;
   children: React.ReactNode;
 }
 
@@ -17,49 +17,135 @@ function makeStrokeId(): string {
   return `nink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function hitTestLocalStroke(x: number, y: number, stroke: InkStroke, radius = 10): boolean {
+  const pts = stroke.points;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    if (Math.hypot(p.x - x, p.y - y) <= radius) return true;
+  }
+  return false;
+}
+
 /**
- * Dual-input container for Margin Callouts and Sticky Notes:
- * - HP Pen touching anywhere on the body immediately writes smooth ink without toggling modes.
- * - Mouse clicks naturally focus the inner textarea for typing (or sketch when mouseDrawEnabled is on).
+ * Rock-solid dual-input surface for Margin Callouts and Sticky Notes:
+ * - Uses touch-action: none across the entire surface so Windows/WebView2 never fires
+ *   pointercancel when an HP pen touches or writes over the textarea.
+ * - Automatically raises the interactive ink layer the instant an HP pen hovers or contacts
+ *   the card (or whenever Pencil mode is toggled on for mouse writing).
+ * - Supports HP pen barrel/tail stroke erasing right inside the note.
+ * - Re-renders crisply on resize via ResizeObserver so strokes never vanish when resizing.
  */
 export const MiniInkPad: React.FC<MiniInkPadProps> = ({
   strokes,
-  onAddStroke,
+  onChangeStrokes,
   inkColor,
   theme,
-  mouseDrawEnabled,
+  pencilModeActive,
   children,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strokesRef = useRef(strokes);
+  strokesRef.current = strokes;
+
+  const [penHovering, setPenHovering] = useState(false);
+
   const activeRef = useRef<{
     pointerId: number;
-    stroke: InkStroke;
+    mode: "draw" | "erase";
+    stroke: InkStroke | null;
+    erasedIds: Set<string>;
     startTime: number;
   } | null>(null);
 
-  useEffect(() => {
+  const redraw = (list: InkStroke[]) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderLocalInkCanvas(canvas, strokes, theme);
+    renderLocalInkCanvas(canvas, list, theme);
+  };
+
+  useEffect(() => {
+    redraw(strokes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [strokes, theme]);
 
+  // Keep strokes rendered crisply whenever a sticky note or callout card resizes
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(() => {
+      redraw(strokesRef.current);
+    });
+    obs.observe(canvas);
+    return () => obs.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [theme]);
+
+  const toCanvasLocal = (e: PointerEvent | React.PointerEvent, canvas: HTMLCanvasElement) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.clientWidth / Math.max(1, rect.width);
+    const scaleY = canvas.clientHeight / Math.max(1, rect.height);
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "pen") {
+      setPenHovering(true);
+    }
+  };
+
+  const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "pen" && !activeRef.current) {
+      setPenHovering(false);
+    }
+  };
+
   const handlePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
-    const allowDraw = e.pointerType === "pen" || (mouseDrawEnabled && e.button === 0);
+    const isPen = e.pointerType === "pen";
+    const allowDraw = isPen || (pencilModeActive && e.button === 0);
     if (!allowDraw) return;
 
     e.preventDefault();
     e.stopPropagation();
+
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
     if (!wrap || !canvas) return;
-    wrap.setPointerCapture(e.pointerId);
 
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.clientWidth / Math.max(1, rect.width);
-    const scaleY = canvas.clientHeight / Math.max(1, rect.height);
-    const x = (e.clientX - rect.left) * scaleX;
-    const y = (e.clientY - rect.top) * scaleY;
+    // Blur any focused textarea so Windows touch keyboard / cursor never interferes with ink
+    if (document.activeElement instanceof HTMLElement && wrap.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+
+    try {
+      wrap.setPointerCapture(e.pointerId);
+    } catch {
+      // Safe fallback if pointer capture is rejected
+    }
+
+    const { x, y } = toCanvasLocal(e, canvas);
+    const tailOrBarrelErase = isPen && ((e.buttons & 32) !== 0 || (e.buttons & 2) !== 0);
+
+    if (tailOrBarrelErase) {
+      const erasedIds = new Set<string>();
+      for (const s of strokesRef.current) {
+        if (hitTestLocalStroke(x, y, s, 11)) erasedIds.add(s.id);
+      }
+      activeRef.current = {
+        pointerId: e.pointerId,
+        mode: "erase",
+        stroke: null,
+        erasedIds,
+        startTime: performance.now(),
+      };
+      if (erasedIds.size > 0) {
+        redraw(strokesRef.current.filter((s) => !erasedIds.has(s.id)));
+      }
+      return;
+    }
 
     const now = performance.now();
     const stroke: InkStroke = {
@@ -67,23 +153,29 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
       space: "world",
       tool: "fine-pen",
       color: inkColor,
-      size: 2.2,
-      opacity: 0.9,
+      size: 2.3,
+      opacity: 0.92,
       points: [
         {
           x,
           y,
-          pressure: e.pointerType === "pen" ? Math.max(0.2, e.pressure || 0.5) : 0.5,
-          tiltX: e.tiltX || 0,
-          tiltY: e.tiltY || 0,
+          pressure: isPen ? Math.max(0.22, e.pressure > 0 ? e.pressure : 0.55) : 0.52,
+          tiltX: isPen ? e.tiltX || 0 : 0,
+          tiltY: isPen ? e.tiltY || 0 : 0,
           t: 0,
         },
       ],
       createdAt: new Date().toISOString(),
     };
 
-    activeRef.current = { pointerId: e.pointerId, stroke, startTime: now };
-    renderLocalInkCanvas(canvas, [...strokes, stroke], theme);
+    activeRef.current = {
+      pointerId: e.pointerId,
+      mode: "draw",
+      stroke,
+      erasedIds: new Set(),
+      startTime: now,
+    };
+    redraw([...strokesRef.current, stroke]);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -91,29 +183,47 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
     const canvas = canvasRef.current;
     if (!active || active.pointerId !== e.pointerId || !canvas) return;
 
+    e.preventDefault();
     e.stopPropagation();
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.clientWidth / Math.max(1, rect.width);
-    const scaleY = canvas.clientHeight / Math.max(1, rect.height);
+
     const coalesced = e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent];
 
-    for (const ce of coalesced) {
-      const x = (ce.clientX - rect.left) * scaleX;
-      const y = (ce.clientY - rect.top) * scaleY;
-      active.stroke.points.push({
-        x,
-        y,
-        pressure: ce.pointerType === "pen" ? Math.max(0.2, ce.pressure || 0.5) : 0.5,
-        tiltX: ce.tiltX || 0,
-        tiltY: ce.tiltY || 0,
-        t: Math.max(0, performance.now() - active.startTime),
-      });
+    if (active.mode === "erase") {
+      let changed = false;
+      for (const ce of coalesced) {
+        const { x, y } = toCanvasLocal(ce, canvas);
+        for (const s of strokesRef.current) {
+          if (!active.erasedIds.has(s.id) && hitTestLocalStroke(x, y, s, 11)) {
+            active.erasedIds.add(s.id);
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        redraw(strokesRef.current.filter((s) => !active.erasedIds.has(s.id)));
+      }
+      return;
     }
 
-    renderLocalInkCanvas(canvas, [...strokes, active.stroke], theme);
+    if (!active.stroke) return;
+    for (const ce of coalesced) {
+      const { x, y } = toCanvasLocal(ce, canvas);
+      const prev = active.stroke.points[active.stroke.points.length - 1];
+      if (!prev || Math.hypot(x - prev.x, y - prev.y) >= 0.7) {
+        active.stroke.points.push({
+          x,
+          y,
+          pressure: ce.pointerType === "pen" ? Math.max(0.22, ce.pressure > 0 ? ce.pressure : 0.55) : 0.52,
+          tiltX: ce.pointerType === "pen" ? ce.tiltX || 0 : 0,
+          tiltY: ce.pointerType === "pen" ? ce.tiltY || 0 : 0,
+          t: Math.max(0, performance.now() - active.startTime),
+        });
+      }
+    }
+    redraw([...strokesRef.current, active.stroke]);
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+  const finishStroke = (e: React.PointerEvent<HTMLDivElement>) => {
     const active = activeRef.current;
     const wrap = wrapRef.current;
     if (!active || active.pointerId !== e.pointerId) return;
@@ -123,23 +233,40 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
       wrap.releasePointerCapture(e.pointerId);
     }
     activeRef.current = null;
-    if (active.stroke.points.length > 0) {
-      onAddStroke(active.stroke);
+    if (e.pointerType === "pen") {
+      setPenHovering(false);
+    }
+
+    if (active.mode === "erase") {
+      if (active.erasedIds.size > 0) {
+        onChangeStrokes(strokesRef.current.filter((s) => !active.erasedIds.has(s.id)));
+      }
+      return;
+    }
+
+    if (active.stroke && active.stroke.points.length > 0) {
+      onChangeStrokes([...strokesRef.current, active.stroke]);
     }
   };
+
+  const inkOverlayActive = pencilModeActive || penHovering;
 
   return (
     <div
       ref={wrapRef}
-      className="callout-body"
-      style={{ cursor: mouseDrawEnabled ? "crosshair" : undefined }}
+      className={`callout-body ${inkOverlayActive ? "callout-body--pencil" : ""}`}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
       onPointerDownCapture={handlePointerDownCapture}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerUp={finishStroke}
+      onPointerCancel={finishStroke}
     >
       {children}
-      <canvas ref={canvasRef} className="mini-ink-pad" />
+      <canvas
+        ref={canvasRef}
+        className={`mini-ink-pad ${inkOverlayActive ? "mini-ink-pad--interactive" : ""}`}
+      />
     </div>
   );
 };

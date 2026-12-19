@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Marginalia Web Clipper",
+  "version": "0.1.0",
+  "description": "Clip any logged-in Chrome article or PDF straight onto your Marginalia reading desk.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1:47821/*",
+    "http://127.0.0.1:1420/*",
+    "http://localhost:47821/*",
+    "http://localhost:1420/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Clip to Marginalia",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

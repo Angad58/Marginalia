@@ -1,4 +1,5 @@
 import type {
+  ClipPayload,
   DocumentMeta,
   InkStroke,
   MarginCallout,
@@ -17,6 +18,13 @@ export interface StoredDocumentBundle {
   stickies?: StickyNote[];
   viewState?: ViewState;
   pdfBytes?: Uint8Array;
+  snapshotHtml?: string;
+}
+
+export interface IncomingPdfClip {
+  title: string;
+  sourceUrl: string;
+  pdfBase64: string;
 }
 
 const DEVICE_ID_KEY = "marginalia.deviceId.v1";
@@ -101,6 +109,7 @@ export async function saveDocumentBundle(bundle: StoredDocumentBundle): Promise<
       viewStateJson: bundle.viewState ? JSON.stringify(bundle.viewState, null, 2) : null,
       deviceId,
       pdfBytes: bundle.pdfBytes ? Array.from(bundle.pdfBytes) : null,
+      snapshotHtml: bundle.snapshotHtml ?? null,
     });
     return;
   }
@@ -130,6 +139,7 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         stickiesJson?: string | null;
         viewStateJson?: string | null;
         pdfBytes?: number[] | null;
+        snapshotHtml?: string | null;
       }>("load_document_bundle", { libraryDir, docId, deviceId });
 
       return {
@@ -141,6 +151,7 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         stickies: raw.stickiesJson ? (JSON.parse(raw.stickiesJson) as StickyNote[]) : [],
         viewState: raw.viewStateJson ? (JSON.parse(raw.viewStateJson) as ViewState) : undefined,
         pdfBytes: raw.pdfBytes ? new Uint8Array(raw.pdfBytes) : undefined,
+        snapshotHtml: raw.snapshotHtml ?? undefined,
       };
     } catch {
       return null;
@@ -158,4 +169,83 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
   } catch {
     return null;
   }
+}
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Subscribes to live clips sent from the Chrome Extension Clipper via either:
+ * - Tauri Rust event bridge (port 47821 in native Windows app), or
+ * - Vite dev SSE bridge (/api/clip/events in browser dev mode).
+ */
+export function subscribeToIncomingClips(
+  onHtmlClip: (payload: ClipPayload) => void,
+  onPdfClip: (payload: IncomingPdfClip) => void,
+): () => void {
+  if (isTauriRuntime()) {
+    let unlistenHtml: (() => void) | null = null;
+    let unlistenPdf: (() => void) | null = null;
+    let disposed = false;
+
+    import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        if (disposed) return;
+        unlistenHtml = await listen<string>("marginalia://clip-html", (ev) => {
+          try {
+            onHtmlClip(JSON.parse(ev.payload) as ClipPayload);
+          } catch {
+            // Ignore malformed clip
+          }
+        });
+        unlistenPdf = await listen<string>("marginalia://clip-pdf", (ev) => {
+          try {
+            onPdfClip(JSON.parse(ev.payload) as IncomingPdfClip);
+          } catch {
+            // Ignore malformed clip
+          }
+        });
+      })
+      .catch(() => {
+        // Ignore if event plugin unavailable
+      });
+
+    return () => {
+      disposed = true;
+      unlistenHtml?.();
+      unlistenPdf?.();
+    };
+  }
+
+  // Browser dev mode: subscribe to Vite dev bridge SSE stream
+  if (typeof EventSource === "undefined") return () => {};
+  const es = new EventSource("/api/clip/events");
+
+  es.addEventListener("clip-html", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent<string>).data) as ClipPayload;
+      onHtmlClip(payload);
+    } catch {
+      // Ignore malformed payload
+    }
+  });
+
+  es.addEventListener("clip-pdf", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent<string>).data) as IncomingPdfClip;
+      onPdfClip(payload);
+    } catch {
+      // Ignore malformed payload
+    }
+  });
+
+  return () => {
+    es.close();
+  };
 }
