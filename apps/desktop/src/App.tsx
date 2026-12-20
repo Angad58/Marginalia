@@ -6,13 +6,19 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
+  FilePlus2,
   FileText,
   FileUp,
   Globe,
   HardDrive,
+  ImagePlus,
   LayoutGrid,
   Maximize2,
+  Minus,
+  PenTool,
+  Plus,
   Rows3,
+  Scissors,
   Search,
   Trash2,
 } from "lucide-react";
@@ -38,6 +44,11 @@ import { FloatingToolPill } from "./components/FloatingToolPill";
 import { HighlightsDrawer } from "./components/HighlightsDrawer";
 import { ThemePicker } from "./components/ThemePicker";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
+import {
+  computeParagraphAwarePageBreaks,
+  extractDocumentBlocks,
+  splitFrameAndAnnotations,
+} from "./documents/pageSplitter";
 import { loadPdfFromBytes } from "./documents/PdfDocumentEngine";
 import {
   exportDocumentToPdf,
@@ -237,6 +248,16 @@ export function App() {
       return "pan";
     }
   });
+  const [pencilOnly, setPencilOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("marginalia.pencilOnly.v1") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [dismissNoteSignal, setDismissNoteSignal] = useState<number>(0);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
+  const [addMenuOpen, setAddMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -245,6 +266,14 @@ export function App() {
       // Ignore storage errors
     }
   }, [barrelAction]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.pencilOnly.v1", String(pencilOnly));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pencilOnly]);
   const [penDetected, setPenDetected] = useState<boolean>(false);
   const [statusHint, setStatusHint] = useState<string | null>(null);
 
@@ -255,10 +284,16 @@ export function App() {
 
   const [history, setHistory] = useState<HistoryState>(() => createEmptyHistory());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
   const wordSpansMapRef = useRef<Map<string, TextWordSpan[]>>(new Map());
+  const iframeRefsMapRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const pendingAutoPaginateRef = useRef<boolean>(false);
+  const splitPagesRef = useRef<() => void>(() => {});
 
   // Live refs so flushCurrentDocumentNow() always captures the exact current document before switching or clipping
   const docMetaRef = useRef(docMeta);
@@ -313,9 +348,9 @@ export function App() {
     }
   }, [customHighlightColors, customPenColors]);
 
-  // Close Quick Switcher or Export popovers on outside pointer down
+  // Close Quick Switcher, Export, Zoom Slider, or Add menus on outside pointer down
   useEffect(() => {
-    if (!switcherOpen && !exportMenuOpen) return;
+    if (!switcherOpen && !exportMenuOpen && !zoomMenuOpen && !addMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (switcherOpen && switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
         setSwitcherOpen(false);
@@ -327,10 +362,16 @@ export function App() {
       ) {
         setExportMenuOpen(false);
       }
+      if (zoomMenuOpen && zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+        setZoomMenuOpen(false);
+      }
+      if (addMenuOpen && addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuOpen(false);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [exportMenuOpen, switcherOpen]);
+  }, [addMenuOpen, exportMenuOpen, switcherOpen, zoomMenuOpen]);
 
   // Safety guard: never allow Link Mode to hang if the linking sticky is deleted, undone, or cleared
   useEffect(() => {
@@ -689,7 +730,10 @@ export function App() {
   const handleGoHome = useCallback(() => {
     setSwitcherOpen(false);
     setExportMenuOpen(false);
+    setZoomMenuOpen(false);
+    setAddMenuOpen(false);
     setLinkingStickyId(null);
+    setDismissNoteSignal((n) => n + 1);
     void flushCurrentDocumentNow().then(() => refreshLibraryList());
     setActiveView("home");
   }, [flushCurrentDocumentNow, refreshLibraryList]);
@@ -702,6 +746,9 @@ export function App() {
     async (docId: string, jumpTarget?: DocumentJumpTarget) => {
       setSwitcherOpen(false);
       setExportMenuOpen(false);
+      setZoomMenuOpen(false);
+      setAddMenuOpen(false);
+      setDismissNoteSignal((n) => n + 1);
 
       // Same document already hydrated: switch to reader and jump if needed
       if (docId === docMetaRef.current.id && hasActiveSession) {
@@ -977,6 +1024,15 @@ export function App() {
         setLastOpenedDocId(docId);
         setHasActiveSession(true);
         setActiveView("reader");
+        if (payload.autoPaginate) {
+          pendingAutoPaginateRef.current = true;
+          window.setTimeout(() => {
+            if (pendingAutoPaginateRef.current) {
+              pendingAutoPaginateRef.current = false;
+              splitPagesRef.current();
+            }
+          }, 950);
+        }
         setStatusHint(`Saved previous note & opened “${nextMeta.title}”`);
         window.setTimeout(() => setStatusHint(null), 2800);
       });
@@ -1550,8 +1606,15 @@ export function App() {
     [camera.scale, computeJumpCameraForSticky, drawerOpen, frames],
   );
 
-  const handleUndo = useCallback(() => setHistory((prev) => undoHistory(prev)), []);
-  const handleRedo = useCallback(() => setHistory((prev) => redoHistory(prev)), []);
+  const handleUndo = useCallback(() => {
+    setDismissNoteSignal((n) => n + 1);
+    setHistory((prev) => undoHistory(prev));
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setDismissNoteSignal((n) => n + 1);
+    setHistory((prev) => redoHistory(prev));
+  }, []);
 
   const handleClearCanvas = useCallback(() => {
     const p = history.present;
@@ -1559,8 +1622,179 @@ export function App() {
       return;
     }
     setLinkingStickyId(null);
+    setDismissNoteSignal((n) => n + 1);
     setHistory((prev) => pushHistory(prev, { strokes: [], highlights: [], stickies: [] }));
   }, [history.present]);
+
+  const handleSetZoomPercent = useCallback((pct: number) => {
+    const targetScale = Math.max(0.35, Math.min(3.5, pct / 100));
+    setCamera((cam) =>
+      zoomCameraAtScreenPoint(cam, targetScale, window.innerWidth / 2, window.innerHeight / 2),
+    );
+  }, []);
+
+  // Paragraph-aware "Split into Pages" (no mid-paragraph cuts!) preserving all ink & stickies
+  const handleSplitContinuousIntoPages = useCallback(() => {
+    const curFrames = framesRef.current;
+    const targetFrame = curFrames.find(
+      (f) =>
+        (docMetaRef.current.source === "web" && !f.contentKind) ||
+        f.contentKind === "primary" ||
+        (Boolean(f.extraSnapshotHtml) && !f.sliceOffsetY),
+    );
+    if (!targetFrame) {
+      setStatusHint("Open a continuous web page to divide it into pages");
+      window.setTimeout(() => setStatusHint(null), 2200);
+      return;
+    }
+
+    const iframe = iframeRefsMapRef.current.get(targetFrame.id);
+    const doc = iframe?.contentDocument;
+    if (!doc || !doc.body) {
+      setStatusHint("Page is still loading — try splitting again in a moment");
+      window.setTimeout(() => setStatusHint(null), 2200);
+      return;
+    }
+
+    const { blocks, totalHeight } = extractDocumentBlocks(doc, targetFrame.extraFrozenWidth ?? targetFrame.width);
+    const slices = computeParagraphAwarePageBreaks(blocks, totalHeight, 1020, 480);
+    if (slices.length <= 1) {
+      setStatusHint("This article already fits on a single page");
+      window.setTimeout(() => setStatusHint(null), 2200);
+      return;
+    }
+
+    const otherFrames = curFrames.filter((f) => f.id !== targetFrame.id);
+    const res = splitFrameAndAnnotations(
+      targetFrame,
+      otherFrames,
+      slices,
+      historyPresentRef.current.strokes,
+      historyPresentRef.current.highlights,
+      historyPresentRef.current.stickies,
+    );
+
+    setFrames(res.frames);
+    setDocMeta((prev) => ({
+      ...prev,
+      pageCount: res.frames.length,
+      updatedAt: new Date().toISOString(),
+    }));
+    setHistory((prev) =>
+      pushHistory(prev, {
+        strokes: res.strokes,
+        highlights: res.highlights,
+        stickies: res.stickies,
+      }),
+    );
+    setDismissNoteSignal((n) => n + 1);
+    setStatusHint(`Divided cleanly into ${slices.length} pages (no cut paragraphs)`);
+    window.setTimeout(() => setStatusHint(null), 2600);
+  }, []);
+  splitPagesRef.current = handleSplitContinuousIntoPages;
+
+  // Append an Image/Photo right into the current workspace (works in Scroll & Freeform!)
+  const handleAddImageFile = useCallback((file: File) => {
+    setAddMenuOpen(false);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const targetW = Math.max(420, Math.min(920, img.naturalWidth || 720));
+        const ratio = (img.naturalHeight || 540) / Math.max(1, img.naturalWidth || 720);
+        const targetH = Math.max(240, Math.round(targetW * ratio));
+        setFrames((prev) => {
+          const maxBottom = prev.reduce((m, f) => Math.max(m, f.y + f.height), 0);
+          const refX = prev[0]?.x ?? 0;
+          const nextFrame: PageFrame = {
+            id: makeEntityId("img"),
+            index: prev.length,
+            x: boardModeRef.current === "freeform" ? refX + (prev[0]?.width ?? 820) + 70 : refX,
+            y: boardModeRef.current === "freeform" ? prev[0]?.y ?? 0 : maxBottom + 56,
+            width: targetW,
+            height: targetH,
+            locked: boardModeRef.current !== "freeform",
+            contentKind: "image",
+            imageDataUrl: dataUrl,
+            label: file.name.replace(/\.[^.]+$/, ""),
+          };
+          return [...prev, nextFrame];
+        });
+        setStatusHint(`Added image “${file.name}” — switch to Freeform to arrange pages`);
+        window.setTimeout(() => setStatusHint(null), 2600);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
+  // Append a blank/titled Text Note page into the current workspace
+  const handleAddTextPage = useCallback(() => {
+    setAddMenuOpen(false);
+    setFrames((prev) => {
+      const maxBottom = prev.reduce((m, f) => Math.max(m, f.y + f.height), 0);
+      const refX = prev[0]?.x ?? 0;
+      const nextFrame: PageFrame = {
+        id: makeEntityId("txt"),
+        index: prev.length,
+        x: boardModeRef.current === "freeform" ? refX + (prev[0]?.width ?? 820) + 70 : refX,
+        y: boardModeRef.current === "freeform" ? prev[0]?.y ?? 0 : maxBottom + 56,
+        width: 780,
+        height: 920,
+        locked: boardModeRef.current !== "freeform",
+        contentKind: "text",
+        textTitle: `Notes — Page ${prev.length + 1}`,
+        textBody: "",
+        label: "Text Page",
+      };
+      return [...prev, nextFrame];
+    });
+    setStatusHint("Added a new Text Note page (use Select V to type, or Pencil to write)");
+    window.setTimeout(() => setStatusHint(null), 2600);
+  }, []);
+
+  // Append another saved Web Article from your Library into the SAME window for Freeform comparison
+  const handleAddSavedDocToWorkspace = useCallback(async (docId: string) => {
+    setAddMenuOpen(false);
+    const loaded = await loadDocumentBundle(docId);
+    if (!loaded || !loaded.snapshotHtml) {
+      setStatusHint("Choose a saved web article to add alongside this page");
+      window.setTimeout(() => setStatusHint(null), 2400);
+      return;
+    }
+    const frozenW = loaded.frames[0]?.width ?? 880;
+    const estH = loaded.frames[0]?.height ?? 1400;
+    setFrames((prev) => {
+      const refX = prev[0]?.x ?? 0;
+      const maxRight = prev.reduce((m, f) => Math.max(m, f.x + f.width), 0);
+      const nextFrame: PageFrame = {
+        id: makeEntityId("webadd"),
+        index: prev.length,
+        x: boardModeRef.current === "freeform" ? maxRight + 80 : refX,
+        y: boardModeRef.current === "freeform" ? prev[0]?.y ?? 0 : prev.reduce((m, f) => Math.max(m, f.y + f.height), 0) + 60,
+        width: frozenW,
+        height: estH,
+        locked: false,
+        contentKind: "primary",
+        extraSnapshotHtml: loaded.snapshotHtml,
+        extraFrozenWidth: frozenW,
+        label: loaded.meta.title.slice(0, 28),
+      };
+      return [...prev, nextFrame];
+    });
+    setBoardMode("freeform");
+    setStatusHint(`Added “${loaded.meta.title}” side-by-side in Freeform`);
+    window.setTimeout(() => setStatusHint(null), 2800);
+  }, []);
+
+  const handleUpdateFrameText = useCallback(
+    (frameId: string, patch: { textTitle?: string; textBody?: string }) => {
+      setFrames((prev) => prev.map((f) => (f.id === frameId ? { ...f, ...patch } : f)));
+    },
+    [],
+  );
 
   const handleToggleSwitcher = useCallback(() => {
     setExportMenuOpen(false);
@@ -1728,6 +1962,17 @@ export function App() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) void openPdfFile(file);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleAddImageFile(file);
           e.target.value = "";
         }}
       />
@@ -1933,6 +2178,116 @@ export function App() {
               )}
             </div>
 
+            {/* Multi-Source + Add Menu (Image, Text Page, or Another Saved Webpage in same window!) */}
+            <div className="export-menu-anchor" ref={addMenuRef}>
+              <button
+                type="button"
+                className={`chrome-btn ${addMenuOpen ? "chrome-btn--active" : ""}`}
+                title="Add another image, text note page, or saved article to this window"
+                aria-expanded={addMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setExportMenuOpen(false);
+                  setZoomMenuOpen(false);
+                  setAddMenuOpen((v) => !v);
+                }}
+              >
+                <Plus size={14} />
+                <span>Add</span>
+              </button>
+
+              {addMenuOpen && (
+                <div className="export-popover" role="menu" aria-label="Add content to workspace">
+                  <div className="doc-switcher-header">
+                    <span>Add to Current Window</span>
+                  </div>
+                  <div className="export-menu-list">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="export-menu-item"
+                      onClick={() => imageInputRef.current?.click()}
+                    >
+                      <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <ImagePlus size={13} /> Add Image / Photo
+                      </strong>
+                      <span>Insert any graphic to annotate or rearrange</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="export-menu-item"
+                      onClick={handleAddTextPage}
+                    >
+                      <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <FilePlus2 size={13} /> Add Text Note Page
+                      </strong>
+                      <span>Blank paper sheet for typing or sketching</span>
+                    </button>
+                  </div>
+                  {libraryBundles.filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id).length > 0 && (
+                    <>
+                      <div className="doc-switcher-header" style={{ borderTop: "1px solid var(--chrome-border)" }}>
+                        <span>Combine Saved Web Page</span>
+                      </div>
+                      <div className="doc-switcher-list" style={{ maxHeight: 170 }}>
+                        {libraryBundles
+                          .filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id)
+                          .slice(0, 8)
+                          .map((b) => (
+                            <button
+                              key={b.meta.id}
+                              type="button"
+                              role="menuitem"
+                              className="doc-switcher-item"
+                              onClick={() => void handleAddSavedDocToWorkspace(b.meta.id)}
+                            >
+                              <span className="doc-switcher-icon">
+                                <Globe size={13} />
+                              </span>
+                              <span className="doc-switcher-info">
+                                <span className="doc-switcher-name">{b.meta.title}</span>
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {docMeta.source === "web" && frames.some((f) => !f.sliceOffsetY && f.height > 1250) && (
+              <button
+                type="button"
+                className="chrome-btn"
+                title="Divide continuous webpage cleanly into numbered pages without cutting paragraphs"
+                onClick={handleSplitContinuousIntoPages}
+              >
+                <Scissors size={14} />
+                <span>Split Pages</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`chrome-btn ${pencilOnly ? "chrome-btn--active" : ""}`}
+              title="Pencil-Only Mode — ignores touch/palm input and adds a pen-draggable scrollbar"
+              aria-pressed={pencilOnly}
+              onClick={() => {
+                setPencilOnly((v) => {
+                  const next = !v;
+                  setStatusHint(next ? "Pencil-Only Mode ON — touch ignored, scrollbar shown" : "Pencil-Only Mode OFF — touch pan & pinch enabled");
+                  window.setTimeout(() => setStatusHint(null), 2200);
+                  return next;
+                });
+              }}
+            >
+              <PenTool size={14} />
+              <span>{pencilOnly ? "Pen Only" : "Pen"}</span>
+            </button>
+
             <button
               type="button"
               className={`chrome-btn ${drawerOpen ? "chrome-btn--active" : ""}`}
@@ -1954,15 +2309,68 @@ export function App() {
               <span>{boardMode === "freeform" ? "Freeform" : "Scroll"}</span>
             </button>
 
-            <button
-              type="button"
-              className="chrome-btn"
-              title="Snap back to centered reading width (0)"
-              onClick={handleSnapReadingWidth}
-            >
-              <Maximize2 size={14} />
-              <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
-            </button>
+            {/* Zoom Readout -> Opens Pen-Friendly Vertical Zoom Slider Popover */}
+            <div className="export-menu-anchor" ref={zoomMenuRef}>
+              <button
+                type="button"
+                className={`chrome-btn ${zoomMenuOpen ? "chrome-btn--active" : ""}`}
+                title="Zoom slider (click to drag up/down with mouse or pencil)"
+                aria-expanded={zoomMenuOpen}
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setExportMenuOpen(false);
+                  setAddMenuOpen(false);
+                  setZoomMenuOpen((v) => !v);
+                }}
+              >
+                <Maximize2 size={14} />
+                <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
+              </button>
+
+              {zoomMenuOpen && (
+                <div className="zoom-slider-popover" role="dialog" aria-label="Zoom slider">
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    title="Zoom in (+)"
+                    onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) + 15)}
+                  >
+                    <Plus size={14} />
+                  </button>
+                  <div className="zoom-vertical-wrap">
+                    <input
+                      type="range"
+                      min={35}
+                      max={320}
+                      step={5}
+                      value={Math.round(camera.scale * 100)}
+                      aria-label="Zoom percentage"
+                      className="zoom-vertical-slider"
+                      onChange={(e) => handleSetZoomPercent(Number(e.target.value))}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    title="Zoom out (-)"
+                    onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) - 15)}
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <span className="zoom-popover-pct">{Math.round(camera.scale * 100)}%</span>
+                  <button
+                    type="button"
+                    className="zoom-fit-btn"
+                    onClick={() => {
+                      handleSnapReadingWidth();
+                      setZoomMenuOpen(false);
+                    }}
+                  >
+                    Fit Width
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -2015,11 +2423,15 @@ export function App() {
             freehandHighlighter={freehandHighlighter}
             freehandPen={freehandPen}
             barrelAction={barrelAction}
+            pencilOnly={pencilOnly}
+            dismissNoteSignal={dismissNoteSignal}
             theme={appearance}
             boardMode={boardMode}
             onPenDetected={() => setPenDetected(true)}
             onStatusHint={setStatusHint}
             wordSpansMapRef={wordSpansMapRef}
+            iframeRefsMapRef={iframeRefsMapRef}
+            onUpdateFrameText={handleUpdateFrameText}
           />
 
           {/* Collapsible Highlights & Notes Drawer */}

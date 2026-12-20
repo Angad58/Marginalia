@@ -11,6 +11,15 @@ export const PageFrameSchema = z.object({
   width: z.number().positive(),
   height: z.number().positive(),
   locked: z.boolean().default(true),
+  /** Optional multi-source / paginated frame metadata (100% backward compatible) */
+  contentKind: z.enum(["primary", "web-slice", "image", "text"]).optional(),
+  sliceOffsetY: z.number().nonnegative().optional(),
+  imageDataUrl: z.string().optional(),
+  textTitle: z.string().optional(),
+  textBody: z.string().optional(),
+  extraSnapshotHtml: z.string().optional(),
+  extraFrozenWidth: z.number().positive().optional(),
+  label: z.string().optional(),
 });
 export type PageFrame = z.infer<typeof PageFrameSchema>;
 
@@ -159,6 +168,7 @@ export const ClipPayloadSchema = z.object({
   sourceUrl: z.string().url(),
   captureMode: z.enum(["exact", "clean-paper"]).default("exact"),
   clutterStripped: z.boolean().default(false),
+  autoPaginate: z.boolean().optional(),
   frozenWidth: z.number().positive(),
   html: z.string().min(1),
   assets: z.record(z.string(), z.string()).default({}),

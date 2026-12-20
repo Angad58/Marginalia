@@ -106,10 +106,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           return;
         }
 
+        const enrichedPayload = {
+          ...captured.payload,
+          autoPaginate: Boolean(msg.autoPaginate),
+        };
+
         const postRes = await fetch(`${bridge}/api/clip/html`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(captured.payload),
+          body: JSON.stringify(enrichedPayload),
         });
         if (!postRes.ok) {
           throw new Error(`Marginalia bridge returned HTTP ${postRes.status}`);

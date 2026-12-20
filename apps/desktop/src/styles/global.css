@@ -197,9 +197,8 @@ body,
 .paper-frame {
   position: absolute;
   background: var(--paper-bg);
-  border: 1px solid var(--paper-border);
   border-radius: 4px;
-  box-shadow: var(--paper-shadow);
+  box-shadow: 0 0 0 1px var(--paper-border), var(--paper-shadow);
   color: var(--paper-text);
   overflow: hidden;
   transition: box-shadow 0.18s ease;
@@ -3104,4 +3103,195 @@ body,
     min-width: 100%;
     order: 3;
   }
+}
+
+
+/* Wide Pen-Draggable Vertical Scrollbar (Pencil-Only Mode) */
+.pen-scrollbar-track {
+  position: fixed;
+  right: 8px;
+  width: 22px;
+  border-radius: 999px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  backdrop-filter: blur(8px);
+  z-index: 38;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.pen-scrollbar-thumb {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.78;
+  transition: opacity 0.14s ease;
+  touch-action: none;
+}
+
+.pen-scrollbar-track:hover .pen-scrollbar-thumb,
+.pen-scrollbar-track:active .pen-scrollbar-thumb {
+  opacity: 1;
+}
+
+/* Vertical Zoom Slider Popover (Pen & Mouse friendly) */
+.zoom-slider-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 82px;
+  padding: 10px 8px;
+  border-radius: 13px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 60;
+  touch-action: none;
+}
+
+.chrome-btn--active .zoom-readout {
+  color: var(--chrome-active-text);
+}
+
+.zoom-vertical-wrap {
+  position: relative;
+  height: 148px;
+  width: 38px;
+  touch-action: none;
+}
+
+.zoom-vertical-slider {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 138px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--chrome-hover);
+  border: 1px solid var(--chrome-border);
+  transform: translate(-50%, -50%) rotate(-90deg);
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.zoom-vertical-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fffdf8;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  cursor: grab;
+}
+
+.zoom-step-btn {
+  appearance: none;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  width: 32px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.zoom-step-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.zoom-popover-pct {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--chrome-text);
+}
+
+.zoom-fit-btn {
+  appearance: none;
+  border: 1px solid var(--chrome-border);
+  background: transparent;
+  color: var(--chrome-muted);
+  width: 100%;
+  height: 26px;
+  border-radius: 7px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.zoom-fit-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Appended Image & Editable Text Note Pages */
+.appended-image-page {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.appended-image-page img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.appended-text-page {
+  padding: 56px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  touch-action: none;
+}
+
+.appended-text-title {
+  appearance: none;
+  border: none;
+  border-bottom: 1px solid var(--paper-rule);
+  background: transparent;
+  color: var(--paper-text);
+  font-family: var(--font-book);
+  font-size: 26px;
+  font-weight: 700;
+  padding: 0 0 10px;
+  outline: none;
+}
+
+.appended-text-body {
+  flex: 1;
+  border: none;
+  resize: none;
+  background: transparent;
+  color: var(--paper-text);
+  font-family: var(--font-book);
+  font-size: 17px;
+  line-height: 1.75;
+  outline: none;
+  touch-action: none;
 }

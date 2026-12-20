@@ -1,5 +1,6 @@
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const clipBtn = document.getElementById("clip-btn") as HTMLButtonElement;
+const autoPaginateBox = document.getElementById("auto-paginate") as HTMLInputElement;
 const expandDropdownsBox = document.getElementById("expand-dropdowns") as HTMLInputElement;
 const stripClutterBox = document.getElementById("strip-clutter") as HTMLInputElement;
 const feedbackMsg = document.getElementById("feedback-msg") as HTMLParagraphElement;
@@ -34,6 +35,7 @@ clipBtn.addEventListener("click", () => {
     {
       type: "CLIP_ACTIVE_TAB",
       captureMode: getSelectedMode(),
+      autoPaginate: autoPaginateBox.checked,
       stripClutter: stripClutterBox.checked,
       expandDropdowns: expandDropdownsBox.checked,
     },

@@ -8,6 +8,7 @@ interface MiniInkPadProps {
   onChangeStrokes: (next: InkStroke[]) => void;
   inkColor: string;
   theme: ThemeMode;
+  zoomScale?: number;
   /** True when user explicitly toggles Pencil mode on the note card */
   pencilModeActive: boolean;
   children: React.ReactNode;
@@ -40,6 +41,7 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
   onChangeStrokes,
   inkColor,
   theme,
+  zoomScale = 1,
   pencilModeActive,
   children,
 }) => {
@@ -47,6 +49,8 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
+  const zoomScaleRef = useRef(zoomScale);
+  zoomScaleRef.current = zoomScale;
 
   const [penHovering, setPenHovering] = useState(false);
 
@@ -61,13 +65,13 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
   const redraw = (list: InkStroke[]) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderLocalInkCanvas(canvas, list, theme);
+    renderLocalInkCanvas(canvas, list, theme, zoomScaleRef.current);
   };
 
   useEffect(() => {
     redraw(strokes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strokes, theme]);
+  }, [strokes, theme, zoomScale]);
 
   // Keep strokes rendered crisply whenever a sticky note or callout card resizes
   useEffect(() => {
@@ -79,7 +83,7 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
     obs.observe(canvas);
     return () => obs.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme]);
+  }, [theme, zoomScale]);
 
   const toCanvasLocal = (e: PointerEvent | React.PointerEvent, canvas: HTMLCanvasElement) => {
     const rect = canvas.getBoundingClientRect();

@@ -8,6 +8,7 @@ interface WebSnapshotViewProps {
   frameHeight: number;
   zoomScale: number;
   selectable: boolean;
+  sliceOffsetY?: number;
   onMeasuredHeight: (pageId: string, height: number) => void;
   onWordSpansExtracted: (pageId: string, spans: TextWordSpan[]) => void;
   onIframeRef?: (pageId: string, iframe: HTMLIFrameElement | null) => void;
@@ -28,6 +29,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   frameHeight,
   zoomScale,
   selectable,
+  sliceOffsetY = 0,
   onMeasuredHeight,
   onWordSpansExtracted,
   onIframeRef,
@@ -36,6 +38,9 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const loadedRef = useRef(false);
+  const [innerDocHeight, setInnerDocHeight] = React.useState<number>(() =>
+    Math.max(frameHeight, sliceOffsetY + frameHeight),
+  );
   const cleanupListenersRef = useRef<(() => void) | null>(null);
   const onWheelRef = useRef(onIframeWheel);
   const onMiddlePanRef = useRef(onIframeMiddlePanStart);
@@ -133,15 +138,27 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         ),
       ),
     );
-    if (Math.abs(measured - frameHeight) > 8) {
+    setInnerDocHeight(measured);
+
+    // Only auto-resize height for single continuous frames (never mutate sliced page heights!)
+    if (sliceOffsetY === 0 && Math.abs(measured - frameHeight) > 8) {
       onMeasuredHeight(pageId, measured);
     }
 
     const spans = extractDomWordSpans(doc.body, effectiveScale, true);
     if (spans.length > 0) {
-      onWordSpansExtracted(pageId, spans);
+      const shifted =
+        sliceOffsetY > 0
+          ? spans
+              .map((s) => ({
+                ...s,
+                rect: { ...s.rect, y: s.rect.y - sliceOffsetY },
+              }))
+              .filter((s) => s.rect.y + s.rect.height >= 0 && s.rect.y <= frameHeight)
+          : spans;
+      onWordSpansExtracted(pageId, shifted);
     }
-  }, [frameHeight, frozenWidth, onMeasuredHeight, onWordSpansExtracted, pageId]);
+  }, [frameHeight, frozenWidth, onMeasuredHeight, onWordSpansExtracted, pageId, sliceOffsetY]);
 
   // Re-extract cleanly after zoom settles in case Chromium alters inner subpixel metrics
   useEffect(() => {
@@ -164,6 +181,8 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
     window.setTimeout(measureAndExtract, 950);
   };
 
+  const renderedIframeH = Math.max(frameHeight + sliceOffsetY, innerDocHeight);
+
   return (
     <div
       style={{
@@ -171,6 +190,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         height: frameHeight,
         zoom: zoomScale,
         overflow: "hidden",
+        position: "relative",
         pointerEvents: selectable ? "auto" : "none",
       }}
     >
@@ -186,7 +206,8 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         onLoad={handleLoad}
         style={{
           width: frozenWidth,
-          height: frameHeight,
+          height: renderedIframeH,
+          marginTop: sliceOffsetY > 0 ? -sliceOffsetY : 0,
           border: "none",
           display: "block",
           pointerEvents: selectable ? "auto" : "none",

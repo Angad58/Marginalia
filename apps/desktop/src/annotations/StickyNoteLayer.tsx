@@ -470,6 +470,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                   strokes={sticky.inkStrokes}
                   inkColor={inkColor}
                   theme={theme}
+                  zoomScale={camera.scale}
                   pencilModeActive={sketchMode}
                   onChangeStrokes={(nextStrokes: InkStroke[]) =>
                     onUpdateSticky(sticky.id, {

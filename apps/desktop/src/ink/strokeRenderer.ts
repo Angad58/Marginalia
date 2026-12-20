@@ -305,28 +305,31 @@ export function renderCommittedAnnotations(
 }
 
 /**
- * Helper for rendering small embedded handwriting strokes inside a Margin Callout or Sticky Note.
+ * Helper for rendering razor-sharp embedded handwriting strokes inside Sticky Notes
+ * at any zoom level by scaling the backing bitmap by DPR * zoomScale.
  */
 export function renderLocalInkCanvas(
   canvas: HTMLCanvasElement,
   strokes: InkStroke[],
   theme: ThemeMode,
+  zoomScale = 1,
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const dpr = window.devicePixelRatio || 1;
+  const baseDpr = window.devicePixelRatio || 1;
+  const effectiveDpr = Math.min(5, Math.max(baseDpr, baseDpr * Math.max(1, zoomScale)));
   const cssW = Math.max(1, canvas.clientWidth);
   const cssH = Math.max(1, canvas.clientHeight);
-  const targetW = Math.round(cssW * dpr);
-  const targetH = Math.round(cssH * dpr);
+  const targetW = Math.round(cssW * effectiveDpr);
+  const targetH = Math.round(cssH * effectiveDpr);
 
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
   }
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
   const emptyFrames = new Map<string, PageFrame>();

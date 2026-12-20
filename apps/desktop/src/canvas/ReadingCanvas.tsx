@@ -76,11 +76,15 @@ interface ReadingCanvasProps {
   freehandHighlighter: boolean;
   freehandPen: boolean;
   barrelAction: "erase" | "pan";
+  pencilOnly: boolean;
+  dismissNoteSignal: number;
   theme: ThemeMode;
   boardMode: BoardMode;
   onPenDetected: () => void;
   onStatusHint: (msg: string | null) => void;
   wordSpansMapRef?: React.MutableRefObject<Map<string, TextWordSpan[]>>;
+  iframeRefsMapRef?: React.MutableRefObject<Map<string, HTMLIFrameElement>>;
+  onUpdateFrameText?: (frameId: string, patch: { textTitle?: string; textBody?: string }) => void;
 }
 
 const PALM_REJECTION_WINDOW_MS = 380;
@@ -170,11 +174,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   freehandHighlighter,
   freehandPen,
   barrelAction,
+  pencilOnly,
+  dismissNoteSignal,
   theme,
   boardMode,
   onPenDetected,
   onStatusHint,
   wordSpansMapRef,
+  iframeRefsMapRef,
+  onUpdateFrameText,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -217,6 +225,24 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     },
     [],
   );
+
+  // Immediately hide "Add a note" pill on Undo, Redo, Clear, or Document Switch
+  useEffect(() => {
+    setRecentNoteTarget(null);
+    if (recentTargetTimerRef.current) {
+      window.clearTimeout(recentTargetTimerRef.current);
+      recentTargetTimerRef.current = null;
+    }
+  }, [dismissNoteSignal]);
+
+  // Also hide "Add a note" pill automatically if its backing highlight was undone or deleted
+  useEffect(() => {
+    if (!recentNoteTarget?.highlight) return;
+    const exists = highlights.some((h) => h.id === recentNoteTarget.highlight!.id);
+    if (!exists) {
+      setRecentNoteTarget(null);
+    }
+  }, [highlights, recentNoteTarget]);
 
   // Live hover target highlight during Sticky Note Link Mode
   const [hoverLinkTarget, setHoverLinkTarget] = useState<{
@@ -745,8 +771,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
-    // 1. TOUCH POINTERS -> Strictly Pan & Pinch-Zoom (with Palm Rejection)
+    // 1. TOUCH POINTERS -> Completely disregarded in Pencil-Only mode; otherwise Pan & Pinch-Zoom
     if (e.pointerType === "touch") {
+      if (pencilOnly) {
+        return;
+      }
       if (activePenDownRef.current || now - lastPenTimeRef.current < PALM_REJECTION_WINDOW_MS) {
         return;
       }
@@ -1035,7 +1064,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
-    if (e.pointerType === "touch" && activeTouchesRef.current.has(e.pointerId)) {
+    if (e.pointerType === "touch" && !pencilOnly && activeTouchesRef.current.has(e.pointerId)) {
       activeTouchesRef.current.set(e.pointerId, { x: sx, y: sy });
 
       if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
@@ -1268,6 +1297,41 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       if (validArrow && !isTinyTapDot && active.stroke.points.length > 0) {
         let capturedHighlight: TextHighlight | null = null;
         let finalStroke = active.stroke;
+
+        // Guarantee strokes that cross or touch a page stay permanently anchored to that page
+        // even if they started slightly in the margin (prevents drift on scroll/rearrange!)
+        if (finalStroke.space === "world" && !active.isArrowMode) {
+          const xs = finalStroke.snappedShape
+            ? [finalStroke.snappedShape.x1, finalStroke.snappedShape.x2]
+            : finalStroke.points.map((p) => p.x);
+          const ys = finalStroke.snappedShape
+            ? [finalStroke.snappedShape.y1, finalStroke.snappedShape.y2]
+            : finalStroke.points.map((p) => p.y);
+          const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+          const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+          const owner = findPageAtWorldPoint(cx, cy, framesRef.current, 12);
+          if (owner) {
+            finalStroke = {
+              ...finalStroke,
+              space: "page",
+              pageId: owner.id,
+              points: finalStroke.points.map((p) => ({
+                ...p,
+                x: p.x - owner.x,
+                y: p.y - owner.y,
+              })),
+              snappedShape: finalStroke.snappedShape
+                ? {
+                    ...finalStroke.snappedShape,
+                    x1: finalStroke.snappedShape.x1 - owner.x,
+                    y1: finalStroke.snappedShape.y1 - owner.y,
+                    x2: finalStroke.snappedShape.x2 - owner.x,
+                    y2: finalStroke.snappedShape.y2 - owner.y,
+                  }
+                : undefined,
+            };
+          }
+        }
 
         // Match underlines against page text, increase transparency & shift slightly beneath descenders
         if (
@@ -1619,11 +1683,69 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   onPointerCancel={handlePageDragEnd}
                 >
                   <GripHorizontal size={14} />
-                  <span>Page {frame.index + 1} · Drag to arrange</span>
+                  <span>
+                    Page {frame.index + 1} of {frames.length}
+                    {frame.label ? ` · ${frame.label}` : ""} · Drag to arrange
+                  </span>
                 </div>
               )}
 
-              {docSource === "pdf" && pdfDoc ? (
+              {frame.contentKind === "image" && frame.imageDataUrl ? (
+                <div className="appended-image-page">
+                  <img
+                    src={frame.imageDataUrl}
+                    alt={frame.label || `Page ${frame.index + 1}`}
+                    draggable={false}
+                  />
+                </div>
+              ) : frame.contentKind === "text" ? (
+                <div
+                  className="appended-text-page"
+                  style={{
+                    width: frame.width,
+                    height: frame.height,
+                    zoom: camera.scale,
+                  }}
+                  onPointerDown={(e) => {
+                    if (isSelectMode) e.stopPropagation();
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="appended-text-title"
+                    value={frame.textTitle ?? ""}
+                    placeholder={`Page ${frame.index + 1} title`}
+                    readOnly={!isSelectMode}
+                    onChange={(e) => onUpdateFrameText?.(frame.id, { textTitle: e.target.value })}
+                  />
+                  <textarea
+                    className="appended-text-body"
+                    value={frame.textBody ?? ""}
+                    placeholder="Type notes here, or write directly with your pencil…"
+                    readOnly={!isSelectMode}
+                    onChange={(e) => onUpdateFrameText?.(frame.id, { textBody: e.target.value })}
+                  />
+                </div>
+              ) : frame.extraSnapshotHtml ? (
+                <WebSnapshotView
+                  pageId={frame.id}
+                  html={frame.extraSnapshotHtml}
+                  frozenWidth={frame.extraFrozenWidth ?? frame.width}
+                  frameHeight={frame.height}
+                  zoomScale={camera.scale}
+                  selectable={isSelectMode}
+                  sliceOffsetY={frame.sliceOffsetY ?? 0}
+                  onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
+                  onWordSpansExtracted={handlePdfWordsExtracted}
+                  onIframeRef={(pid, node) => {
+                    if (!iframeRefsMapRef) return;
+                    if (node) iframeRefsMapRef.current.set(pid, node);
+                    else iframeRefsMapRef.current.delete(pid);
+                  }}
+                  onIframeWheel={handleIframeWheel}
+                  onIframeMiddlePanStart={handleIframeMiddlePanStart}
+                />
+              ) : docSource === "pdf" && pdfDoc ? (
                 <PdfPageView
                   pdf={pdfDoc}
                   pageNumber={frame.index + 1}
@@ -1645,8 +1767,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   frameHeight={frame.height}
                   zoomScale={camera.scale}
                   selectable={isSelectMode}
+                  sliceOffsetY={frame.sliceOffsetY ?? 0}
                   onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
                   onWordSpansExtracted={handlePdfWordsExtracted}
+                  onIframeRef={(pid, node) => {
+                    if (!iframeRefsMapRef) return;
+                    if (node) iframeRefsMapRef.current.set(pid, node);
+                    else iframeRefsMapRef.current.delete(pid);
+                  }}
                   onIframeWheel={handleIframeWheel}
                   onIframeMiddlePanStart={handleIframeMiddlePanStart}
                 />
@@ -1783,6 +1911,65 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           <span>Add a note</span>
         </button>
       )}
+
+      {/* Wide Pen-Draggable Vertical Scrollbar (always shown in Pencil-Only mode) */}
+      {pencilOnly && frames.length > 0 && (() => {
+        const minWorldY = Math.min(...frames.map((f) => f.y)) - 80;
+        const maxWorldY = Math.max(...frames.map((f) => f.y + f.height)) + 160;
+        const totalWorldH = Math.max(viewportSize.h / Math.max(0.2, camera.scale), maxWorldY - minWorldY);
+        const visibleWorldH = viewportSize.h / Math.max(0.2, camera.scale);
+        const currentWorldTop = -camera.y / Math.max(0.2, camera.scale);
+        const scrollable = Math.max(1, totalWorldH - visibleWorldH);
+        const progress = Math.max(0, Math.min(1, (currentWorldTop - minWorldY) / scrollable));
+        const trackPaddingTop = 64;
+        const trackPaddingBottom = 92;
+        const trackH = Math.max(120, viewportSize.h - trackPaddingTop - trackPaddingBottom);
+        const thumbH = Math.max(44, Math.min(trackH * 0.72, (visibleWorldH / totalWorldH) * trackH));
+        const thumbTop = progress * (trackH - thumbH);
+
+        const scrollToTrackClientY = (clientY: number, trackEl: HTMLElement) => {
+          const box = trackEl.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (clientY - box.top - thumbH / 2) / Math.max(1, box.height - thumbH)));
+          const nextWorldTop = minWorldY + ratio * scrollable;
+          onCameraChange({ ...cameraRef.current, y: -nextWorldTop * cameraRef.current.scale });
+        };
+
+        return (
+          <div
+            className="pen-scrollbar-track"
+            role="scrollbar"
+            aria-orientation="vertical"
+            aria-label="Pen vertical scrollbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progress * 100)}
+            style={{ top: trackPaddingTop, height: trackH }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const trackEl = e.currentTarget;
+              trackEl.setPointerCapture(e.pointerId);
+              scrollToTrackClientY(e.clientY, trackEl);
+              const onMove = (ev: PointerEvent) => {
+                if (ev.pointerId !== e.pointerId) return;
+                scrollToTrackClientY(ev.clientY, trackEl);
+              };
+              const onUp = (ev: PointerEvent) => {
+                if (ev.pointerId !== e.pointerId) return;
+                trackEl.releasePointerCapture(ev.pointerId);
+                trackEl.removeEventListener("pointermove", onMove);
+                trackEl.removeEventListener("pointerup", onUp);
+                trackEl.removeEventListener("pointercancel", onUp);
+              };
+              trackEl.addEventListener("pointermove", onMove);
+              trackEl.addEventListener("pointerup", onUp);
+              trackEl.addEventListener("pointercancel", onUp);
+            }}
+          >
+            <div className="pen-scrollbar-thumb" style={{ top: thumbTop, height: thumbH }} />
+          </div>
+        );
+      })()}
     </div>
   );
 };
