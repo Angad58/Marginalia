@@ -1,16 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Pipette } from "lucide-react";
+import { ArrowLeft, Check, Pipette, Plus } from "lucide-react";
+import type { InkPreset } from "../state/studioState";
 
 interface ColorPickerPopoverProps {
   color: string;
   onChangeColor: (hex: string) => void;
-  suggestedThemeColors: string[];
+  gridColors: InkPreset[];
+  customColors: string[];
+  onAddCustomColor: (hex: string) => void;
 }
 
 interface Hsv {
-  h: number; // 0..360
-  s: number; // 0..1
-  v: number; // 0..1
+  h: number;
+  s: number;
+  v: number;
 }
 
 interface Rgb {
@@ -94,11 +97,20 @@ export function hsvToRgb({ h, s, v }: Hsv): Rgb {
   };
 }
 
+/**
+ * Unified Color Grid + Custom Picker Popover:
+ * - Default view shows the curated color grid (Black, Red, Blue, Green, White + 5 more + saved custom colors)
+ *   ending with a circular `+` button to add/pick any custom color.
+ * - Clicking `+` opens the full 2D Saturation/Value gradient, Hue slider, Eyedropper, and HEX/RGB inputs.
+ */
 export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
   color,
   onChangeColor,
-  suggestedThemeColors,
+  gridColors,
+  customColors,
+  onAddCustomColor,
 }) => {
+  const [view, setView] = useState<"grid" | "picker">("grid");
   const initialRgb = hexToRgb(color) ?? { r: 184, g: 68, b: 48 };
   const [hsv, setHsv] = useState<Hsv>(() => rgbToHsv(initialRgb));
   const [hexDraft, setHexDraft] = useState<string>(() => rgbToHex(initialRgb));
@@ -107,7 +119,6 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
   const svAreaRef = useRef<HTMLDivElement | null>(null);
   const draggingSvRef = useRef(false);
 
-  // Sync external color prop updates cleanly
   useEffect(() => {
     const parsed = hexToRgb(color);
     if (!parsed) return;
@@ -115,7 +126,6 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
     setHexDraft(rgbToHex(parsed));
     setHsv((prev) => {
       const next = rgbToHsv(parsed);
-      // Preserve hue when dragging near pure black/white so hue slider doesn't jump to 0
       return next.s === 0 || next.v === 0 ? { ...next, h: prev.h } : next;
     });
   }, [color]);
@@ -173,15 +183,103 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
         }
       }
     } catch {
-      // User pressed Esc to cancel eyedropper
+      // Cancelled
     }
   };
 
   const hueColor = rgbToHex(hsvToRgb({ h: hsv.h, s: 1, v: 1 }));
-  const supportsEyeDropper = typeof window !== "undefined" && typeof window.EyeDropper === "function";
+  const supportsEyeDropper =
+    typeof window !== "undefined" && typeof window.EyeDropper === "function";
+
+  if (view === "grid") {
+    return (
+      <div className="ink-popover color-grid-popover" role="dialog" aria-label="Color palette">
+        <div className="cp-grid-header">
+          <span className="popover-section-label" style={{ padding: 0 }}>
+            Colors
+          </span>
+          <button
+            type="button"
+            className="cp-text-link"
+            onClick={() => setView("picker")}
+          >
+            Custom picker
+          </button>
+        </div>
+
+        <div className="cp-color-grid">
+          {gridColors.map((preset) => {
+            const active = preset.color.toLowerCase() === color.toLowerCase();
+            return (
+              <button
+                key={preset.color}
+                type="button"
+                className={`cp-grid-dot ${active ? "cp-grid-dot--active" : ""}`}
+                style={{ backgroundColor: preset.color }}
+                title={preset.label}
+                aria-label={preset.label}
+                onClick={() => onChangeColor(preset.color)}
+              />
+            );
+          })}
+
+          {customColors.map((hex) => {
+            const active = hex.toLowerCase() === color.toLowerCase();
+            return (
+              <button
+                key={hex}
+                type="button"
+                className={`cp-grid-dot ${active ? "cp-grid-dot--active" : ""}`}
+                style={{ backgroundColor: hex }}
+                title={`Custom ${hex}`}
+                aria-label={`Custom ${hex}`}
+                onClick={() => onChangeColor(hex)}
+              />
+            );
+          })}
+
+          {/* Circle with + as the next grid slot to pick & save a custom color */}
+          <button
+            type="button"
+            className="cp-grid-add-btn"
+            title="Pick a custom color (Gradient, Eyedropper, HEX, RGB)"
+            aria-label="Add custom color"
+            onClick={() => setView("picker")}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="ink-popover color-picker-popover" role="dialog" aria-label="Custom ink color">
+    <div className="ink-popover color-picker-popover" role="dialog" aria-label="Custom color picker">
+      <div className="cp-grid-header">
+        <button
+          type="button"
+          className="cp-back-btn"
+          onClick={() => setView("grid")}
+        >
+          <ArrowLeft size={13} />
+          <span>Colors</span>
+        </button>
+        <button
+          type="button"
+          className="cp-save-btn"
+          title="Save this color to your grid"
+          onClick={() => {
+            const hex = rgbToHex(rgb);
+            onAddCustomColor(hex);
+            onChangeColor(hex);
+            setView("grid");
+          }}
+        >
+          <Check size={12} />
+          <span>Save to grid</span>
+        </button>
+      </div>
+
       {/* 2D Saturation / Value Gradient Box */}
       <div
         ref={svAreaRef}
@@ -217,7 +315,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
         />
       </div>
 
-      {/* 360° Hue Gradient Slider + Eyedropper */}
+      {/* 360° Hue Slider + Eyedropper */}
       <div className="cp-hue-row">
         {supportsEyeDropper && (
           <button
@@ -240,7 +338,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
         />
       </div>
 
-      {/* HEX + RGB Direct Inputs */}
+      {/* Synced HEX + RGB Direct Inputs */}
       <div className="cp-inputs-grid">
         <label className="cp-field cp-field--hex">
           <span>HEX</span>
@@ -283,25 +381,6 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
           />
         </label>
       </div>
-
-      {/* Optional theme accent quick picks (never forces or overrides user's chosen color) */}
-      {suggestedThemeColors.length > 0 && (
-        <div className="cp-theme-row">
-          <span className="cp-theme-label">Theme tones</span>
-          <div className="cp-theme-dots">
-            {suggestedThemeColors.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                className="cp-mini-dot"
-                style={{ backgroundColor: hex }}
-                title={hex}
-                onClick={() => onChangeColor(hex)}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

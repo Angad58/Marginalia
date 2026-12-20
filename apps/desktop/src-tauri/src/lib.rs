@@ -1,6 +1,8 @@
 mod bridge;
+mod search;
 mod storage;
 
+use search::RustSearchHit;
 use serde::Serialize;
 use std::path::PathBuf;
 use storage::LoadedBundle;
@@ -77,6 +79,16 @@ fn list_library_documents(library_dir: String) -> Result<Vec<String>, String> {
     storage::list_document_metas(&PathBuf::from(library_dir))
 }
 
+#[tauri::command]
+fn delete_document_bundle(library_dir: String, doc_id: String) -> Result<(), String> {
+    storage::delete_bundle(&PathBuf::from(library_dir), &doc_id)
+}
+
+#[tauri::command]
+fn search_library(library_dir: String, query: String) -> Vec<RustSearchHit> {
+    search::search_library_bundles(&PathBuf::from(library_dir), &query)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -88,7 +100,9 @@ pub fn run() {
             get_app_info,
             save_document_bundle,
             load_document_bundle,
-            list_library_documents
+            list_library_documents,
+            delete_document_bundle,
+            search_library
         ])
         .run(tauri::generate_context!())
         .expect("error while running Marginalia");

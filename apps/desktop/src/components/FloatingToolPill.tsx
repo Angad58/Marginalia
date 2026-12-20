@@ -6,7 +6,6 @@ import {
   GripVertical,
   Highlighter,
   MousePointer2,
-  Palette,
   Pencil,
   Redo2,
   SlidersHorizontal,
@@ -14,6 +13,8 @@ import {
   Undo2,
 } from "lucide-react";
 import {
+  GRID_HIGHLIGHTER_COLORS,
+  GRID_PEN_COLORS,
   HIGHLIGHTER_SWATCHES,
   STATIC_PEN_COLORS,
   type ActiveTool,
@@ -27,7 +28,8 @@ interface FloatingToolPillProps {
   onSelectTool: (tool: ActiveTool) => void;
   pencilMode: PencilMode;
   onChangePencilMode: (mode: PencilMode) => void;
-  suggestedThemeColors: string[];
+  customColors: string[];
+  onAddCustomColor: (hex: string) => void;
   strokeColor: string;
   onSelectColor: (color: string) => void;
   strokeSize: number;
@@ -51,7 +53,8 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onSelectTool,
   pencilMode,
   onChangePencilMode,
-  suggestedThemeColors,
+  customColors,
+  onAddCustomColor,
   strokeColor,
   onSelectColor,
   strokeSize,
@@ -76,10 +79,13 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   const hoverCloseTimer = useRef<number | null>(null);
   const longPressTimer = useRef<number | null>(null);
 
-  const staticColors = activeTool === "highlighter" ? HIGHLIGHTER_SWATCHES : STATIC_PEN_COLORS;
-  const isCustomColor = !staticColors.some(
+  const isHighlighter = activeTool === "highlighter";
+  const quickFour = isHighlighter ? HIGHLIGHTER_SWATCHES.slice(0, 4) : STATIC_PEN_COLORS.slice(0, 4);
+  const gridColors = isHighlighter ? GRID_HIGHLIGHTER_COLORS : GRID_PEN_COLORS;
+  const isFifthActive = !quickFour.some(
     (c) => c.color.toLowerCase() === strokeColor.toLowerCase(),
   );
+  const fifthDotColor = isFifthActive ? strokeColor : "#F7F5F0";
 
   const clearHoverTimers = () => {
     if (hoverOpenTimer.current) {
@@ -326,9 +332,9 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
 
       <div className="tool-divider" />
 
-      {/* Static general ink palette + Custom Gradient / Eyedropper / HEX / RGB picker */}
+      {/* 4 static colors + 5th color circle (White / active custom) opening the Color Grid + `+` picker */}
       <div className="swatch-group" role="radiogroup" aria-label="Ink color">
-        {staticColors.map((preset) => (
+        {quickFour.map((preset) => (
           <button
             key={preset.color}
             type="button"
@@ -341,14 +347,13 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         ))}
         <button
           type="button"
-          className={`tool-btn custom-color-btn ${openMenu === "color" || isCustomColor ? "custom-color-btn--active" : ""}`}
-          style={isCustomColor ? { backgroundColor: strokeColor, color: "#fffdf8" } : undefined}
-          title="Custom color picker (Gradient, Eyedropper, HEX, RGB)"
+          className={`swatch-dot swatch-dot--fifth ${isFifthActive || openMenu === "color" ? "swatch-dot--active" : ""}`}
+          style={{ backgroundColor: fifthDotColor }}
+          title="White & More Colors (opens color grid + custom picker)"
+          aria-label="More colors and custom picker"
           aria-expanded={openMenu === "color"}
           onClick={() => setOpenMenu((m) => (m === "color" ? "none" : "color"))}
-        >
-          <Palette size={15} />
-        </button>
+        />
       </div>
 
       <button
@@ -387,7 +392,9 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <ColorPickerPopover
           color={strokeColor}
           onChangeColor={onSelectColor}
-          suggestedThemeColors={suggestedThemeColors}
+          gridColors={gridColors}
+          customColors={customColors}
+          onAddCustomColor={onAddCustomColor}
         />
       )}
 

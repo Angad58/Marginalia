@@ -171,6 +171,78 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
   }
 }
 
+export async function listAllDocumentBundles(): Promise<StoredDocumentBundle[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const libraryDir = await resolveLibraryDir();
+    try {
+      const metaJsons = await invoke<string[]>("list_library_documents", { libraryDir });
+      const bundles: StoredDocumentBundle[] = [];
+      for (const metaJson of metaJsons) {
+        const meta = JSON.parse(metaJson) as DocumentMeta;
+        const loaded = await loadDocumentBundle(meta.id);
+        if (loaded) {
+          // Strip heavy pdfBytes for lightweight library shelf listing
+          bundles.push({ ...loaded, pdfBytes: undefined });
+        }
+      }
+      return bundles.sort((a, b) => b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+    } catch {
+      return [];
+    }
+  }
+
+  try {
+    const db = await openIdb();
+    const all = await new Promise<StoredDocumentBundle[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as StoredDocumentBundle[] | undefined) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    return all
+      .map((b) => ({ ...b, pdfBytes: undefined }))
+      .sort((a, b) => b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteDocumentBundle(docId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const libraryDir = await resolveLibraryDir();
+    await invoke("delete_document_bundle", { libraryDir, docId });
+    return;
+  }
+
+  const db = await openIdb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).delete(docId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function updateStoredDocumentMeta(
+  docId: string,
+  patch: Partial<Pick<DocumentMeta, "title" | "tags" | "collectionId">>,
+): Promise<StoredDocumentBundle | null> {
+  const existing = await loadDocumentBundle(docId);
+  if (!existing) return null;
+  const updated: StoredDocumentBundle = {
+    ...existing,
+    meta: {
+      ...existing.meta,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+  await saveDocumentBundle(updated);
+  return { ...updated, pdfBytes: undefined };
+}
+
 export function base64ToUint8Array(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -180,11 +252,6 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Subscribes to live clips sent from the Chrome Extension Clipper via either:
- * - Tauri Rust event bridge (port 47821 in native Windows app), or
- * - Vite dev SSE bridge (/api/clip/events in browser dev mode).
- */
 export function subscribeToIncomingClips(
   onHtmlClip: (payload: ClipPayload) => void,
   onPdfClip: (payload: IncomingPdfClip) => void,
@@ -223,7 +290,6 @@ export function subscribeToIncomingClips(
     };
   }
 
-  // Browser dev mode: subscribe to Vite dev bridge SSE stream
   if (typeof EventSource === "undefined") return () => {};
   const es = new EventSource("/api/clip/events");
 

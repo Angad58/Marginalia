@@ -160,6 +160,14 @@ pub fn list_document_metas(library_dir: &Path) -> Result<Vec<String>, String> {
     Ok(metas)
 }
 
+pub fn delete_bundle(library_dir: &Path, doc_id: &str) -> Result<(), String> {
+    let dir = bundle_dir(library_dir, doc_id);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| format!("Failed removing bundle: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

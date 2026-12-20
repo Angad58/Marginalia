@@ -25,12 +25,23 @@ export interface InkPreset {
   label: string;
 }
 
-/** Static general ink palette — completely independent of the active reading theme */
+/** 5 quick static ink colors on the pill: Black, Red, Blue, Green, White */
 export const STATIC_PEN_COLORS: InkPreset[] = [
   { color: "#1F2328", label: "Ink Black" },
-  { color: "#C9303E", label: "Crimson" },
+  { color: "#C9303E", label: "Crimson Red" },
   { color: "#2457A6", label: "Cobalt Blue" },
   { color: "#296B4E", label: "Forest Green" },
+  { color: "#F7F5F0", label: "Chalk White" },
+];
+
+/** Full built-in Color Grid (5 core + 5 extra studio colors) */
+export const GRID_PEN_COLORS: InkPreset[] = [
+  ...STATIC_PEN_COLORS,
+  { color: "#D97706", label: "Warm Amber" },
+  { color: "#7C3AED", label: "Royal Violet" },
+  { color: "#0D9488", label: "Deep Teal" },
+  { color: "#E11D48", label: "Rose Carmine" },
+  { color: "#64748B", label: "Graphite Slate" },
 ];
 
 export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
@@ -38,6 +49,16 @@ export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#8EDBB8", label: "Mint Wash" },
   { color: "#F5A6B4", label: "Rose Wash" },
   { color: "#9CC9F8", label: "Sky Wash" },
+  { color: "#F7F5F0", label: "Soft White" },
+];
+
+export const GRID_HIGHLIGHTER_COLORS: InkPreset[] = [
+  ...HIGHLIGHTER_SWATCHES,
+  { color: "#FDBA74", label: "Apricot Wash" },
+  { color: "#D8B4FE", label: "Lavender Wash" },
+  { color: "#99F6E4", label: "Seafoam Wash" },
+  { color: "#FCA5A5", label: "Coral Wash" },
+  { color: "#CBD5E1", label: "Mist Grey" },
 ];
 
 export const STICKY_PALETTE: Record<
