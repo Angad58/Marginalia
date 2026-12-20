@@ -6,6 +6,7 @@ import {
   GripVertical,
   Highlighter,
   MousePointer2,
+  Palette,
   Pencil,
   Redo2,
   SlidersHorizontal,
@@ -14,18 +15,19 @@ import {
 } from "lucide-react";
 import {
   HIGHLIGHTER_SWATCHES,
+  STATIC_PEN_COLORS,
   type ActiveTool,
   type DockEdge,
-  type InkPreset,
   type PencilMode,
 } from "../state/studioState";
+import { ColorPickerPopover } from "./ColorPickerPopover";
 
 interface FloatingToolPillProps {
   activeTool: ActiveTool;
   onSelectTool: (tool: ActiveTool) => void;
   pencilMode: PencilMode;
   onChangePencilMode: (mode: PencilMode) => void;
-  inkPresets: InkPreset[];
+  suggestedThemeColors: string[];
   strokeColor: string;
   onSelectColor: (color: string) => void;
   strokeSize: number;
@@ -49,7 +51,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onSelectTool,
   pencilMode,
   onChangePencilMode,
-  inkPresets,
+  suggestedThemeColors,
   strokeColor,
   onSelectColor,
   strokeSize,
@@ -67,14 +69,17 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   dockEdge,
   onChangeDockEdge,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "settings">("none");
+  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "color" | "settings">("none");
   const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
   const dragPointerId = useRef<number | null>(null);
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverCloseTimer = useRef<number | null>(null);
   const longPressTimer = useRef<number | null>(null);
 
-  const inkColors = activeTool === "highlighter" ? HIGHLIGHTER_SWATCHES : inkPresets;
+  const staticColors = activeTool === "highlighter" ? HIGHLIGHTER_SWATCHES : STATIC_PEN_COLORS;
+  const isCustomColor = !staticColors.some(
+    (c) => c.color.toLowerCase() === strokeColor.toLowerCase(),
+  );
 
   const clearHoverTimers = () => {
     if (hoverOpenTimer.current) {
@@ -109,14 +114,12 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   };
 
   const handlePencilPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    // Pen barrel button or right-click opens mode switcher immediately
     if (e.button === 2 || (e.pointerType === "pen" && (e.buttons & 2) !== 0)) {
       e.preventDefault();
       clearLongPress();
       setOpenMenu((curr) => (curr === "pencil" ? "none" : "pencil"));
       return;
     }
-    // Hold with HP pen or touch (~340ms) opens Thin / Graphite mode menu
     if (e.pointerType === "pen" || e.pointerType === "touch") {
       clearLongPress();
       longPressTimer.current = window.setTimeout(() => {
@@ -192,7 +195,6 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <GripVertical size={15} />
       </div>
 
-      {/* Native Text Selection tool (Mouse selects & copies text; HP Pen still writes immediately) */}
       <button
         type="button"
         className={`tool-btn ${activeTool === "select" ? "tool-btn--active" : ""}`}
@@ -203,7 +205,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <MousePointer2 size={17} />
       </button>
 
-      {/* Single unified Pencil button (hover, right-click, or hold with HP pen to switch Thin vs Graphite) */}
+      {/* Single unified Pencil tool (Thin vs Graphite) */}
       <div
         className="pencil-tool-anchor"
         onMouseEnter={handlePencilMouseEnter}
@@ -324,8 +326,9 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
 
       <div className="tool-divider" />
 
+      {/* Static general ink palette + Custom Gradient / Eyedropper / HEX / RGB picker */}
       <div className="swatch-group" role="radiogroup" aria-label="Ink color">
-        {inkColors.map((preset) => (
+        {staticColors.map((preset) => (
           <button
             key={preset.color}
             type="button"
@@ -336,6 +339,16 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
             onClick={() => onSelectColor(preset.color)}
           />
         ))}
+        <button
+          type="button"
+          className={`tool-btn custom-color-btn ${openMenu === "color" || isCustomColor ? "custom-color-btn--active" : ""}`}
+          style={isCustomColor ? { backgroundColor: strokeColor, color: "#fffdf8" } : undefined}
+          title="Custom color picker (Gradient, Eyedropper, HEX, RGB)"
+          aria-expanded={openMenu === "color"}
+          onClick={() => setOpenMenu((m) => (m === "color" ? "none" : "color"))}
+        >
+          <Palette size={15} />
+        </button>
       </div>
 
       <button
@@ -369,6 +382,14 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       >
         <Redo2 size={17} />
       </button>
+
+      {openMenu === "color" && (
+        <ColorPickerPopover
+          color={strokeColor}
+          onChangeColor={onSelectColor}
+          suggestedThemeColors={suggestedThemeColors}
+        />
+      )}
 
       {openMenu === "settings" && (
         <div className="ink-popover" role="dialog" aria-label="Ink & HP Pen Settings">

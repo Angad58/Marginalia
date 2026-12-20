@@ -15,6 +15,7 @@ import {
   type InkStroke,
   type InkToolKind,
   type PageFrame,
+  type Rect,
   type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
@@ -52,6 +53,7 @@ interface ReadingCanvasProps {
   onCommitInkAndHighlight: (stroke: InkStroke | null, highlight: TextHighlight | null) => void;
   onEraseItems: (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => void;
   onCreateStickyForHighlight: (highlight: TextHighlight) => void;
+  onCreateStickyForPoint: (pageId: string, anchorRect: Rect) => void;
   onCreateStickyAtWorld: (worldX: number, worldY: number) => void;
   onToggleLinkMode: (stickyId: string) => void;
   onLinkLineToSticky: (
@@ -60,6 +62,7 @@ interface ReadingCanvasProps {
     localX: number,
     localY: number,
     highlightId?: string,
+    autoHighlight?: TextHighlight,
   ) => void;
   onUpdateSticky: (id: string, patch: Partial<StickyNote>) => void;
   onDeleteSticky: (id: string) => void;
@@ -109,6 +112,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onCommitInkAndHighlight,
   onEraseItems,
   onCreateStickyForHighlight,
+  onCreateStickyForPoint,
   onCreateStickyAtWorld,
   onToggleLinkMode,
   onLinkLineToSticky,
@@ -152,17 +156,40 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     h: window.innerHeight,
   }));
 
-  // Quick micro-action pill to attach a Margin Callout Note right after highlighting/underlining
-  const [recentHighlight, setRecentHighlight] = useState<TextHighlight | null>(null);
-  const recentHighlightTimerRef = useRef<number | null>(null);
+  // Reliable "Add a note" pill target — works for text-matched highlights, underlines, AND freehand marks!
+  const [recentNoteTarget, setRecentNoteTarget] = useState<{
+    pageId: string;
+    anchorRect: Rect;
+    highlight?: TextHighlight;
+  } | null>(null);
+  const recentTargetTimerRef = useRef<number | null>(null);
 
-  const flashRecentHighlight = useCallback((hl: TextHighlight) => {
-    setRecentHighlight(hl);
-    if (recentHighlightTimerRef.current) window.clearTimeout(recentHighlightTimerRef.current);
-    recentHighlightTimerRef.current = window.setTimeout(() => {
-      setRecentHighlight(null);
-    }, 4800);
-  }, []);
+  const flashNoteTarget = useCallback(
+    (target: { pageId: string; anchorRect: Rect; highlight?: TextHighlight }) => {
+      setRecentNoteTarget(target);
+      if (recentTargetTimerRef.current) window.clearTimeout(recentTargetTimerRef.current);
+      recentTargetTimerRef.current = window.setTimeout(() => {
+        setRecentNoteTarget(null);
+      }, 8500);
+    },
+    [],
+  );
+
+  // Live hover target highlight during Sticky Note Link Mode
+  const [hoverLinkTarget, setHoverLinkTarget] = useState<{
+    pageId: string;
+    rects: Rect[];
+    highlightId?: string;
+    exactText?: string;
+    contextBefore?: string;
+    contextAfter?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!linkingStickyId) {
+      setHoverLinkTarget(null);
+    }
+  }, [linkingStickyId]);
 
   // Quantized debounced zoom for crisp PDF canvas re-rasterization
   const [pdfRenderZoom, setPdfRenderZoom] = useState(() => Math.round(camera.scale * 4) / 4);
@@ -645,7 +672,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
     }
 
-    // 3. MOUSE PAN / ERASER / NATIVE TEXT SELECTION
+    // 3. MOUSE PAN / ERASER / NATIVE TEXT SELECTION (clicking an existing highlight in Select surfaces "Add a note")
     if (e.pointerType === "mouse") {
       if (e.button === 1 || spacePressed || activeTool === "hand") {
         el.setPointerCapture(e.pointerId);
@@ -654,8 +681,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         return;
       }
       if (e.button !== 0) return;
-      if (activeTool === "select") {
-        // Let mouse select and copy text natively inside Demo pages, PDFs, and Clipped Webpages
+      if (activeTool === "select" && !linkingStickyId) {
+        const w = screenToWorld(sx, sy, cameraRef.current);
+        const hitPage = findPageAtWorldPoint(w.x, w.y, framesRef.current, 8);
+        if (hitPage) {
+          const hitHl = highlightsRef.current.find(
+            (h) =>
+              h.pageId === hitPage.id &&
+              hitTestHighlight(w.x, w.y, h, hitPage.x, hitPage.y, 10),
+          );
+          if (hitHl && hitHl.rects[0]) {
+            const lastRect = hitHl.rects[hitHl.rects.length - 1]!;
+            flashNoteTarget({ pageId: hitHl.pageId, anchorRect: lastRect, highlight: hitHl });
+          }
+        }
         return;
       }
       if (activeTool === "eraser") {
@@ -673,11 +712,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
     const world = screenToWorld(sx, sy, cameraRef.current);
 
-    // 4. LINKING MODE -> One-click connect any underline, highlight, or line to the chosen Sticky Note
+    // 4. LINKING MODE -> Connect hovered highlight or automatically highlight & connect the hovered text line!
     if (linkingStickyId) {
       const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 16);
       if (!hitPage) {
-        onStatusHint("Click any underline, highlight, or line on a page to connect it");
+        onStatusHint("Click any underline, highlight, or text line on a page to connect it");
         return;
       }
       const existingHl = highlightsRef.current.find(
@@ -686,6 +725,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 14),
       );
       const local = worldToPageLocal(world.x, world.y, hitPage);
+
       if (existingHl && existingHl.rects[0]) {
         const r = existingHl.rects[0];
         onLinkLineToSticky(
@@ -695,9 +735,32 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           r.y + r.height / 2,
           existingHl.id,
         );
+      } else if (hoverLinkTarget && hoverLinkTarget.pageId === hitPage.id && hoverLinkTarget.rects[0]) {
+        const r = hoverLinkTarget.rects[0];
+        const autoHl: TextHighlight = {
+          id: makeId("hl"),
+          pageId: hitPage.id,
+          rects: hoverLinkTarget.rects,
+          exactText: hoverLinkTarget.exactText || "Linked line",
+          contextBefore: hoverLinkTarget.contextBefore || "",
+          contextAfter: hoverLinkTarget.contextAfter || "",
+          source: "mouse-highlight",
+          linkedStrokeIds: [],
+          color: "#F6D55C",
+          createdAt: new Date().toISOString(),
+        };
+        onLinkLineToSticky(
+          linkingStickyId,
+          hitPage.id,
+          r.x + r.width / 2,
+          r.y + r.height / 2,
+          autoHl.id,
+          autoHl,
+        );
       } else {
         onLinkLineToSticky(linkingStickyId, hitPage.id, local.x, local.y);
       }
+      setHoverLinkTarget(null);
       return;
     }
 
@@ -830,6 +893,67 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
+    // Live target-line highlight preview while in Link Mode
+    if (linkingStickyId && !panDragRef.current && !activeStrokeRef.current) {
+      const world = screenToWorld(sx, sy, cameraRef.current);
+      const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 8);
+      if (!hitPage) {
+        setHoverLinkTarget(null);
+      } else {
+        const existingHl = highlightsRef.current.find(
+          (h) =>
+            h.pageId === hitPage.id &&
+            hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 12),
+        );
+        if (existingHl) {
+          setHoverLinkTarget({
+            pageId: hitPage.id,
+            rects: existingHl.rects,
+            highlightId: existingHl.id,
+            exactText: existingHl.exactText,
+          });
+        } else {
+          const local = worldToPageLocal(world.x, world.y, hitPage);
+          const words = getWordSpansForPage(hitPage.id);
+          const hitWord = words.find(
+            (w) =>
+              local.y >= w.rect.y - 6 &&
+              local.y <= w.rect.y + w.rect.height + 6 &&
+              local.x >= w.rect.x - 16 &&
+              local.x <= w.rect.x + w.rect.width + 16,
+          );
+          if (hitWord) {
+            const midY = hitWord.rect.y + hitWord.rect.height / 2;
+            const lineWords = words
+              .filter(
+                (w) => Math.abs(w.rect.y + w.rect.height / 2 - midY) <= hitWord.rect.height * 0.6,
+              )
+              .sort((a, b) => a.rect.x - b.rect.x);
+            if (lineWords.length > 0) {
+              const firstW = lineWords[0]!;
+              const lastW = lineWords[lineWords.length - 1]!;
+              const minY = Math.min(...lineWords.map((w) => w.rect.y));
+              const maxY = Math.max(...lineWords.map((w) => w.rect.y + w.rect.height));
+              setHoverLinkTarget({
+                pageId: hitPage.id,
+                rects: [
+                  {
+                    x: firstW.rect.x,
+                    y: minY,
+                    width: lastW.rect.x + lastW.rect.width - firstW.rect.x,
+                    height: maxY - minY,
+                  },
+                ],
+                exactText: lineWords.map((w) => w.text).join(" "),
+              });
+            }
+          } else {
+            setHoverLinkTarget(null);
+          }
+        }
+      }
+    }
+
     const active = activeStrokeRef.current;
     if (!active || active.pointerId !== e.pointerId) return;
 
@@ -924,9 +1048,27 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       if (active.isLineAwareHighlight) {
         if (active.previewHighlight) {
           onCommitInkAndHighlight(null, active.previewHighlight);
-          flashRecentHighlight(active.previewHighlight);
+          const lastR = active.previewHighlight.rects[active.previewHighlight.rects.length - 1]!;
+          flashNoteTarget({
+            pageId: active.previewHighlight.pageId,
+            anchorRect: lastR,
+            highlight: active.previewHighlight,
+          });
         } else if (active.stroke.points.length > 3) {
           onCommitInkAndHighlight(active.stroke, null);
+          if (active.stroke.space === "page" && active.stroke.pageId) {
+            const xs = active.stroke.points.map((p) => p.x);
+            const ys = active.stroke.points.map((p) => p.y);
+            flashNoteTarget({
+              pageId: active.stroke.pageId,
+              anchorRect: {
+                x: Math.min(...xs),
+                y: Math.min(...ys),
+                width: Math.max(24, Math.max(...xs) - Math.min(...xs)),
+                height: Math.max(16, Math.max(...ys) - Math.min(...ys)),
+              },
+            });
+          }
         }
         renderWetLayer();
         return;
@@ -998,8 +1140,33 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         }
 
         onCommitInkAndHighlight(finalStroke, capturedHighlight);
-        if (capturedHighlight) {
-          flashRecentHighlight(capturedHighlight);
+        if (capturedHighlight && capturedHighlight.rects.length > 0) {
+          const lastR = capturedHighlight.rects[capturedHighlight.rects.length - 1]!;
+          flashNoteTarget({
+            pageId: capturedHighlight.pageId,
+            anchorRect: lastR,
+            highlight: capturedHighlight,
+          });
+        } else if (!active.isArrowMode && finalStroke.space === "page" && finalStroke.pageId) {
+          // Even freehand underlines/marks that didn't snap to a text word get "Add a note"!
+          const xs = finalStroke.snappedShape
+            ? [finalStroke.snappedShape.x1, finalStroke.snappedShape.x2]
+            : finalStroke.points.map((p) => p.x);
+          const ys = finalStroke.snappedShape
+            ? [finalStroke.snappedShape.y1, finalStroke.snappedShape.y2]
+            : finalStroke.points.map((p) => p.y);
+          const spanW = Math.max(...xs) - Math.min(...xs);
+          if (spanW >= 24) {
+            flashNoteTarget({
+              pageId: finalStroke.pageId,
+              anchorRect: {
+                x: Math.min(...xs),
+                y: Math.min(...ys) - 8,
+                width: spanW,
+                height: Math.max(14, Math.max(...ys) - Math.min(...ys) + 8),
+              },
+            });
+          }
         }
       }
       renderWetLayer();
@@ -1083,20 +1250,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     );
   };
 
-  // Position of the subtle "+ Margin Note" quick-attach pill beside a freshly marked line
+  // Position of the reliable "Add a note" pill beside any freshly created underline or highlight
   const quickPillPos = useMemo(() => {
-    if (!recentHighlight || recentHighlight.rects.length === 0) return null;
-    const frame = framesById.get(recentHighlight.pageId);
+    if (!recentNoteTarget) return null;
+    const frame = framesById.get(recentNoteTarget.pageId);
     if (!frame) return null;
-    const first = recentHighlight.rects[0]!;
-    const last = recentHighlight.rects[recentHighlight.rects.length - 1]!;
-    const worldX = frame.x + last.x + last.width + 10;
-    const worldY = frame.y + first.y - 6;
+    const r = recentNoteTarget.anchorRect;
+    const rawLeft = (frame.x + r.x + r.width + 10) * camera.scale + camera.x;
+    const rawTop = (frame.y + r.y - 6) * camera.scale + camera.y;
     return {
-      left: worldX * camera.scale + camera.x,
-      top: worldY * camera.scale + camera.y,
+      left: Math.min(window.innerWidth - 132, Math.max(16, rawLeft)),
+      top: Math.min(window.innerHeight - 96, Math.max(66, rawTop)),
     };
-  }, [camera.scale, camera.x, camera.y, framesById, recentHighlight]);
+  }, [camera.scale, camera.x, camera.y, framesById, recentNoteTarget]);
 
   return (
     <div
@@ -1196,6 +1362,28 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       {/* Low-Latency Active Wet Ink Canvas (desynchronized: true) */}
       <canvas ref={wetCanvasRef} className="ink-layer ink-layer--wet" />
 
+      {/* Live target-line highlight glow while hovering during Link Mode */}
+      {linkingStickyId && hoverLinkTarget && (() => {
+        const frame = framesById.get(hoverLinkTarget.pageId);
+        if (!frame) return null;
+        return (
+          <div className="link-hover-layer" aria-hidden="true">
+            {hoverLinkTarget.rects.map((r, i) => (
+              <div
+                key={i}
+                className="link-hover-target-box"
+                style={{
+                  left: (frame.x + r.x - 4) * camera.scale + camera.x,
+                  top: (frame.y + r.y - 3) * camera.scale + camera.y,
+                  width: (r.width + 8) * camera.scale,
+                  height: (r.height + 6) * camera.scale,
+                }}
+              />
+            ))}
+          </div>
+        );
+      })()}
+
       {/* Unified Tactile Foldable Sticky Notes + Live Multi-Line Elastic Arrows */}
       <StickyNoteLayer
         stickies={stickies}
@@ -1210,16 +1398,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         onDeleteSticky={onDeleteSticky}
       />
 
-      {/* Quiet one-tap "Add a note" micro-pill right beside a freshly highlighted/underlined line */}
-      {recentHighlight && quickPillPos && (
+      {/* Reliable one-tap "Add a note" pill beside any underline or highlight */}
+      {recentNoteTarget && quickPillPos && !linkingStickyId && (
         <button
           type="button"
           className="quick-callout-pill"
           style={{ left: quickPillPos.left, top: quickPillPos.top }}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
-            onCreateStickyForHighlight(recentHighlight);
-            setRecentHighlight(null);
+            if (recentNoteTarget.highlight) {
+              onCreateStickyForHighlight(recentNoteTarget.highlight);
+            } else {
+              onCreateStickyForPoint(recentNoteTarget.pageId, recentNoteTarget.anchorRect);
+            }
+            setRecentNoteTarget(null);
           }}
         >
           <StickyIcon size={13} />

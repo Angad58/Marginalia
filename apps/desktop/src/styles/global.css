@@ -1374,3 +1374,196 @@ body,
   place-items: center;
   margin-left: 2px;
 }
+
+/* Custom Color Picker (Gradient, Hue, Eyedropper, HEX, RGB) */
+.custom-color-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid var(--chrome-border);
+  margin-left: 2px;
+}
+
+.custom-color-btn--active {
+  border-color: var(--chrome-text);
+  box-shadow: 0 0 0 2px var(--chrome-bg-solid);
+}
+
+.color-picker-popover {
+  width: 244px;
+  padding: 12px;
+  gap: 10px;
+}
+
+.cp-sv-box {
+  position: relative;
+  width: 100%;
+  height: 132px;
+  border-radius: 9px;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  border: 1px solid var(--chrome-border);
+}
+
+.cp-sv-white {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, #ffffff, rgba(255, 255, 255, 0));
+}
+
+.cp-sv-black {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, #000000, rgba(0, 0, 0, 0));
+}
+
+.cp-sv-thumb {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 2px 5px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.cp-hue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-eyedropper-btn {
+  appearance: none;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  width: 28px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cp-eyedropper-btn:hover {
+  border-color: var(--accent);
+}
+
+.cp-hue-slider {
+  flex: 1;
+  height: 12px;
+  border-radius: 999px;
+  appearance: none;
+  background: linear-gradient(
+    to right,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+.cp-hue-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+.cp-inputs-grid {
+  display: grid;
+  grid-template-columns: 1.65fr 1fr 1fr 1fr;
+  gap: 5px;
+}
+
+.cp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--chrome-muted);
+}
+
+.cp-field input {
+  width: 100%;
+  height: 26px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+
+.cp-field input:focus {
+  border-color: var(--accent);
+}
+
+.cp-theme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid var(--chrome-border);
+}
+
+.cp-theme-label {
+  font-size: 11px;
+  color: var(--chrome-muted);
+}
+
+.cp-theme-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cp-mini-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  padding: 0;
+  cursor: pointer;
+}
+
+.cp-mini-dot:hover {
+  transform: scale(1.15);
+}
+
+/* Live target-line highlight glow during Link Mode */
+.link-hover-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 23;
+}
+
+.link-hover-target-box {
+  position: absolute;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  border: 1.5px dashed var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  transition: left 0.06s ease, top 0.06s ease, width 0.06s ease, height 0.06s ease;
+}
+
+/* Always keep the drawer's Add-a-note button subtly visible */
+.highlight-card .highlight-card-delete {
+  opacity: 0.6;
+}

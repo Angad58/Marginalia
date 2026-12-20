@@ -25,6 +25,14 @@ export interface InkPreset {
   label: string;
 }
 
+/** Static general ink palette — completely independent of the active reading theme */
+export const STATIC_PEN_COLORS: InkPreset[] = [
+  { color: "#1F2328", label: "Ink Black" },
+  { color: "#C9303E", label: "Crimson" },
+  { color: "#2457A6", label: "Cobalt Blue" },
+  { color: "#296B4E", label: "Forest Green" },
+];
+
 export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#F6D55C", label: "Warm Butter" },
   { color: "#8EDBB8", label: "Mint Wash" },

@@ -21,6 +21,7 @@ import {
   type DocumentMeta,
   type InkStroke,
   type PageFrame,
+  type Rect,
   type StickyAnchor,
   type StickyNote,
   type TextHighlight,
@@ -37,6 +38,7 @@ import {
   pushHistory,
   redoHistory,
   resetContinuousLayout,
+  STATIC_PEN_COLORS,
   undoHistory,
   type ActiveTool,
   type BoardMode,
@@ -62,7 +64,8 @@ import {
 } from "./styles/themes";
 
 const DEMO_DOC_ID = "demo-on-reading";
-const STORAGE_KEY_PREFS = "marginalia.prefs.v3";
+const STORAGE_KEY_PREFS = "marginalia.prefs.v4";
+const STORAGE_KEY_INK = "marginalia.inkColors.v1";
 
 function loadInitialPrefs(): StoredThemePrefs {
   try {
@@ -71,10 +74,10 @@ function loadInitialPrefs(): StoredThemePrefs {
     const parsed = JSON.parse(raw) as Partial<StoredThemePrefs>;
     const validFamilies: ThemeFamilyId[] = [
       "studio-paper",
-      "celadon-ochre",
-      "pine-parchment",
-      "indigo-sand",
-      "plum-linen",
+      "olive-chestnut",
+      "harbor-persimmon",
+      "walnut-verdigris",
+      "vellum-crimson",
     ];
     return {
       family: parsed.family && validFamilies.includes(parsed.family) ? parsed.family : "studio-paper",
@@ -85,6 +88,25 @@ function loadInitialPrefs(): StoredThemePrefs {
   } catch {
     return { family: "studio-paper", appearance: "light", dockEdge: "bottom" };
   }
+}
+
+function loadSavedInkColors(): { penColor: string; highlighterColor: string } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_INK);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<{ penColor: string; highlighterColor: string }>;
+      return {
+        penColor: parsed.penColor || STATIC_PEN_COLORS[1]!.color,
+        highlighterColor: parsed.highlighterColor || HIGHLIGHTER_SWATCHES[0]!.color,
+      };
+    }
+  } catch {
+    // Use defaults
+  }
+  return {
+    penColor: STATIC_PEN_COLORS[1]!.color,
+    highlighterColor: HIGHLIGHTER_SWATCHES[0]!.color,
+  };
 }
 
 function makeDemoMeta(): DocumentMeta {
@@ -130,11 +152,11 @@ export function App() {
   const [pencilMode, setPencilMode] = useState<PencilMode>("thin");
 
   const activeFamilyMeta = getThemeFamily(themeFamily);
-  const familyInkPresets =
-    appearance === "dark" ? activeFamilyMeta.darkInkDefaults : activeFamilyMeta.lightInkDefaults;
+  const initialInks = loadSavedInkColors();
 
-  const [penColor, setPenColor] = useState<string>(() => familyInkPresets[1]!.color);
-  const [highlighterColor, setHighlighterColor] = useState<string>(HIGHLIGHTER_SWATCHES[0]!.color);
+  // Ink colors are completely independent of the active theme!
+  const [penColor, setPenColor] = useState<string>(initialInks.penColor);
+  const [highlighterColor, setHighlighterColor] = useState<string>(initialInks.highlighterColor);
   const [strokeSize, setStrokeSize] = useState<number>(3.0);
 
   const [freehandHighlighter, setFreehandHighlighter] = useState<boolean>(false);
@@ -162,32 +184,32 @@ export function App() {
     );
   }, [appearance, dockEdge, themeFamily]);
 
-  const handleChangeThemeFamily = useCallback(
-    (nextFamily: ThemeFamilyId) => {
-      setThemeFamily(nextFamily);
-      const nextMeta = getThemeFamily(nextFamily);
-      const nextPresets =
-        appearance === "dark" ? nextMeta.darkInkDefaults : nextMeta.lightInkDefaults;
-      setPenColor(nextPresets[1]!.color);
-    },
-    [appearance],
-  );
+  // Persist user's independent ink colors separately from theme preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_INK, JSON.stringify({ penColor, highlighterColor }));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [highlighterColor, penColor]);
 
-  const handleChangeAppearance = useCallback(
-    (nextAppearance: ThemeAppearance) => {
-      setAppearance(nextAppearance);
-      const meta = getThemeFamily(themeFamily);
-      const prevPresets =
-        appearance === "dark" ? meta.darkInkDefaults : meta.lightInkDefaults;
-      const nextPresets =
-        nextAppearance === "dark" ? meta.darkInkDefaults : meta.lightInkDefaults;
-      const matchedIndex = prevPresets.findIndex(
-        (p) => p.color.toLowerCase() === penColor.toLowerCase(),
-      );
-      setPenColor(nextPresets[matchedIndex >= 0 ? matchedIndex : 1]!.color);
-    },
-    [appearance, penColor, themeFamily],
-  );
+  // Safety guard: never allow Link Mode to hang if the linking sticky is deleted, undone, or cleared
+  useEffect(() => {
+    if (!linkingStickyId) return;
+    const stillExists = history.present.stickies.some((s) => s.id === linkingStickyId);
+    if (!stillExists) {
+      setLinkingStickyId(null);
+      setStatusHint(null);
+    }
+  }, [history.present.stickies, linkingStickyId]);
+
+  const handleChangeThemeFamily = useCallback((nextFamily: ThemeFamilyId) => {
+    setThemeFamily(nextFamily);
+  }, []);
+
+  const handleChangeAppearance = useCallback((nextAppearance: ThemeAppearance) => {
+    setAppearance(nextAppearance);
+  }, []);
 
   // Hydrate last opened document & full Pass 2 + Pass 3 annotations
   useEffect(() => {
@@ -557,15 +579,13 @@ export function App() {
     [],
   );
 
-  // Unified Sticky Note creation: linked to a highlight/underline in the nearest clear margin
-  const handleCreateStickyForHighlight = useCallback(
-    (hl: TextHighlight) => {
-      const frame = frames.find((f) => f.id === hl.pageId);
-      const first = hl.rects[0];
-      if (!frame || !first) return;
+  const spawnLinkedSticky = useCallback(
+    (pageId: string, anchorRect: Rect, highlightId?: string) => {
+      const frame = frames.find((f) => f.id === pageId);
+      if (!frame) return;
 
-      const anchorX = first.x + first.width / 2;
-      const anchorY = first.y + first.height / 2;
+      const anchorX = anchorRect.x + anchorRect.width / 2;
+      const anchorY = anchorRect.y + anchorRect.height / 2;
       const side: "left" | "right" = anchorX < frame.width * 0.25 ? "left" : "right";
       const width = 224;
       const height = 160;
@@ -582,8 +602,8 @@ export function App() {
 
         const anchor: StickyAnchor = {
           id: makeEntityId("anc"),
-          pageId: hl.pageId,
-          highlightId: hl.id,
+          pageId,
+          highlightId,
           point: { x: anchorX, y: anchorY },
         };
 
@@ -609,7 +629,6 @@ export function App() {
         });
       });
 
-      // Gently pan sideways if the newly placed sticky sits past the viewport edge
       const targetScreenX =
         (side === "right" ? frame.x + frame.width + 280 : frame.x - 280) * camera.scale + camera.x;
       if (side === "right" && targetScreenX > window.innerWidth - 20) {
@@ -621,6 +640,22 @@ export function App() {
     [camera.scale, camera.x, frames],
   );
 
+  const handleCreateStickyForHighlight = useCallback(
+    (hl: TextHighlight) => {
+      const first = hl.rects[0];
+      if (!first) return;
+      spawnLinkedSticky(hl.pageId, first, hl.id);
+    },
+    [spawnLinkedSticky],
+  );
+
+  const handleCreateStickyForPoint = useCallback(
+    (pageId: string, anchorRect: Rect) => {
+      spawnLinkedSticky(pageId, anchorRect);
+    },
+    [spawnLinkedSticky],
+  );
+
   // One-click Link mode: connect additional underlines, highlights, or lines to an existing sticky
   const handleToggleLinkMode = useCallback((stickyId: string) => {
     setLinkingStickyId((curr) => {
@@ -628,13 +663,20 @@ export function App() {
         setStatusHint(null);
         return null;
       }
-      setStatusHint("Click any underline, highlight, or line to connect it to this note (Esc to cancel)");
+      setStatusHint("Hover & click any line or underline to connect it (Esc to cancel)");
       return stickyId;
     });
   }, []);
 
   const handleLinkLineToSticky = useCallback(
-    (stickyId: string, pageId: string, localX: number, localY: number, highlightId?: string) => {
+    (
+      stickyId: string,
+      pageId: string,
+      localX: number,
+      localY: number,
+      highlightId?: string,
+      autoHighlight?: TextHighlight,
+    ) => {
       const nextAnchor: StickyAnchor = {
         id: makeEntityId("anc"),
         pageId,
@@ -645,10 +687,12 @@ export function App() {
       setHistory((prev) =>
         pushHistory(prev, {
           ...prev.present,
+          highlights: autoHighlight
+            ? [...prev.present.highlights, autoHighlight]
+            : prev.present.highlights,
           stickies: prev.present.stickies.map((s) => {
             if (s.id !== stickyId) return s;
             const currentAnchors = s.anchors ?? [];
-            // Avoid duplicating an exact same highlight link
             if (highlightId && currentAnchors.some((a) => a.highlightId === highlightId)) {
               return s;
             }
@@ -717,7 +761,13 @@ export function App() {
   }, []);
 
   const handleDeleteSticky = useCallback((id: string) => {
-    setLinkingStickyId((curr) => (curr === id ? null : curr));
+    setLinkingStickyId((curr) => {
+      if (curr === id) {
+        setStatusHint(null);
+        return null;
+      }
+      return curr;
+    });
     setHistory((prev) =>
       pushHistory(prev, {
         ...prev.present,
@@ -1040,6 +1090,7 @@ export function App() {
         onCommitInkAndHighlight={handleCommitInkAndHighlight}
         onEraseItems={handleEraseItems}
         onCreateStickyForHighlight={handleCreateStickyForHighlight}
+        onCreateStickyForPoint={handleCreateStickyForPoint}
         onCreateStickyAtWorld={handleCreateStickyAtWorld}
         onToggleLinkMode={handleToggleLinkMode}
         onLinkLineToSticky={handleLinkLineToSticky}
@@ -1081,7 +1132,7 @@ export function App() {
         onSelectTool={setActiveTool}
         pencilMode={pencilMode}
         onChangePencilMode={setPencilMode}
-        inkPresets={familyInkPresets}
+        suggestedThemeColors={activeFamilyMeta.suggestedColors}
         strokeColor={activeColor}
         onSelectColor={handleSelectColor}
         strokeSize={strokeSize}
