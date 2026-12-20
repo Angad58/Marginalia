@@ -1,6 +1,5 @@
 import type {
   InkStroke,
-  MarginCallout,
   PageFrame,
   StickyColor,
   StickyNote,
@@ -14,7 +13,6 @@ export type ActiveTool =
   | "pencil-tool"
   | "highlighter"
   | "arrow"
-  | "callout"
   | "sticky"
   | "eraser"
   | "hand";
@@ -78,7 +76,6 @@ export const STICKY_PALETTE: Record<
 export interface AnnotationSnapshot {
   strokes: InkStroke[];
   highlights: TextHighlight[];
-  callouts: MarginCallout[];
   stickies: StickyNote[];
 }
 
@@ -102,8 +99,10 @@ export function createEmptyHistory(
     present: {
       strokes: initial.strokes ?? [],
       highlights: initial.highlights ?? [],
-      callouts: initial.callouts ?? [],
-      stickies: initial.stickies ?? [],
+      stickies: (initial.stickies ?? []).map((s) => ({
+        ...s,
+        anchors: s.anchors ?? [],
+      })),
     },
     future: [],
   };

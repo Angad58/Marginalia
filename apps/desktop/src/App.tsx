@@ -20,8 +20,8 @@ import {
   type ClipPayload,
   type DocumentMeta,
   type InkStroke,
-  type MarginCallout,
   type PageFrame,
+  type StickyAnchor,
   type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
@@ -145,6 +145,7 @@ export function App() {
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [pulsingHighlightId, setPulsingHighlightId] = useState<string | null>(null);
+  const [linkingStickyId, setLinkingStickyId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
 
   const [history, setHistory] = useState<HistoryState>(() => createEmptyHistory());
@@ -228,7 +229,6 @@ export function App() {
           createEmptyHistory({
             strokes: bundle.strokes ?? [],
             highlights: bundle.highlights ?? [],
-            callouts: bundle.callouts ?? [],
             stickies: bundle.stickies ?? [],
           }),
         );
@@ -262,7 +262,7 @@ export function App() {
         frames,
         strokes: history.present.strokes,
         highlights: history.present.highlights,
-        callouts: history.present.callouts,
+        callouts: [],
         stickies: history.present.stickies,
         viewState: {
           deviceId: getDeviceId(),
@@ -455,7 +455,6 @@ export function App() {
         createEmptyHistory({
           strokes: saved.strokes,
           highlights: saved.highlights,
-          callouts: saved.callouts ?? [],
           stickies: saved.stickies ?? [],
         }),
       );
@@ -558,116 +557,124 @@ export function App() {
     [],
   );
 
-  // Pass 3: Collision-free Margin Callout creation
-  const spawnMarginCallout = useCallback(
-    (
-      pageId: string,
-      anchorType: "highlight" | "point",
-      anchorX: number,
-      anchorY: number,
-      anchorId?: string,
-    ) => {
-      const frame = frames.find((f) => f.id === pageId);
-      if (!frame) return;
+  // Unified Sticky Note creation: linked to a highlight/underline in the nearest clear margin
+  const handleCreateStickyForHighlight = useCallback(
+    (hl: TextHighlight) => {
+      const frame = frames.find((f) => f.id === hl.pageId);
+      const first = hl.rects[0];
+      if (!frame || !first) return;
 
-      const side: "left" | "right" = anchorX < frame.width * 0.32 ? "left" : "right";
-      const cardWidth = 228;
-      const cardHeight = 116;
+      const anchorX = first.x + first.width / 2;
+      const anchorY = first.y + first.height / 2;
+      const side: "left" | "right" = anchorX < frame.width * 0.25 ? "left" : "right";
+      const width = 224;
+      const height = 160;
 
       setHistory((prev) => {
-        const sameColumnSlots = prev.present.callouts
-          .filter((c) => c.pageId === pageId && c.side === side)
-          .map((c) => ({ y: c.cardOffset.y, height: c.height }));
+        const marginX = side === "right" ? frame.x + frame.width + 38 : frame.x - width - 38;
+        const existingInColumn = prev.present.stickies
+          .filter((s) => s.space === "world" && Math.abs(s.x - marginX) < 120)
+          .map((s) => ({ y: s.y, height: s.folded ? 34 : s.height }));
 
-        const desiredY = Math.max(12, anchorY - cardHeight * 0.35);
-        const solvedY = solveMarginSlot(desiredY, cardHeight, sameColumnSlots, 16);
+        const desiredY = Math.max(frame.y + 12, frame.y + anchorY - height * 0.35);
+        const solvedY = solveMarginSlot(desiredY, height, existingInColumn, 16);
         const now = new Date().toISOString();
 
-        const nextCallout: MarginCallout = {
-          id: makeEntityId("callout"),
-          anchorType,
-          anchorId,
-          pageId,
-          anchorPoint: { x: anchorX, y: anchorY },
-          side,
-          cardOffset: { x: 42, y: solvedY },
-          width: cardWidth,
-          height: cardHeight,
+        const anchor: StickyAnchor = {
+          id: makeEntityId("anc"),
+          pageId: hl.pageId,
+          highlightId: hl.id,
+          point: { x: anchorX, y: anchorY },
+        };
+
+        const sticky: StickyNote = {
+          id: makeEntityId("sticky"),
+          space: "world",
+          x: marginX,
+          y: solvedY,
+          width,
+          height,
+          color: "butter",
+          folded: false,
           typedText: "",
           inkStrokes: [],
-          color: "var(--callout-bg)",
+          anchors: [anchor],
           createdAt: now,
           updatedAt: now,
         };
 
         return pushHistory(prev, {
           ...prev.present,
-          callouts: [...prev.present.callouts, nextCallout],
+          stickies: [...prev.present.stickies, sticky],
         });
       });
 
-      // Gently nudge camera sideways if the margin note would be off-screen on a tight zoom
-      const marginWorldX = side === "right" ? frame.x + frame.width + 290 : frame.x - 290;
-      const marginScreenX = marginWorldX * camera.scale + camera.x;
-      if (side === "right" && marginScreenX > window.innerWidth - 20) {
-        const shift = marginScreenX - (window.innerWidth - 28);
-        setCamera((cam) => ({ ...cam, x: cam.x - shift }));
-      } else if (side === "left" && marginScreenX < 20) {
-        const shift = 28 - marginScreenX;
-        setCamera((cam) => ({ ...cam, x: cam.x + shift }));
+      // Gently pan sideways if the newly placed sticky sits past the viewport edge
+      const targetScreenX =
+        (side === "right" ? frame.x + frame.width + 280 : frame.x - 280) * camera.scale + camera.x;
+      if (side === "right" && targetScreenX > window.innerWidth - 20) {
+        setCamera((cam) => ({ ...cam, x: cam.x - (targetScreenX - (window.innerWidth - 28)) }));
+      } else if (side === "left" && targetScreenX < 20) {
+        setCamera((cam) => ({ ...cam, x: cam.x + (28 - targetScreenX) }));
       }
     },
     [camera.scale, camera.x, frames],
   );
 
-  const handleCreateCalloutAtHighlight = useCallback(
-    (hl: TextHighlight) => {
-      const first = hl.rects[0];
-      if (!first) return;
-      spawnMarginCallout(
-        hl.pageId,
-        "highlight",
-        first.x + first.width / 2,
-        first.y + first.height / 2,
-        hl.id,
+  // One-click Link mode: connect additional underlines, highlights, or lines to an existing sticky
+  const handleToggleLinkMode = useCallback((stickyId: string) => {
+    setLinkingStickyId((curr) => {
+      if (curr === stickyId) {
+        setStatusHint(null);
+        return null;
+      }
+      setStatusHint("Click any underline, highlight, or line to connect it to this note (Esc to cancel)");
+      return stickyId;
+    });
+  }, []);
+
+  const handleLinkLineToSticky = useCallback(
+    (stickyId: string, pageId: string, localX: number, localY: number, highlightId?: string) => {
+      const nextAnchor: StickyAnchor = {
+        id: makeEntityId("anc"),
+        pageId,
+        highlightId,
+        point: { x: localX, y: localY },
+      };
+
+      setHistory((prev) =>
+        pushHistory(prev, {
+          ...prev.present,
+          stickies: prev.present.stickies.map((s) => {
+            if (s.id !== stickyId) return s;
+            const currentAnchors = s.anchors ?? [];
+            // Avoid duplicating an exact same highlight link
+            if (highlightId && currentAnchors.some((a) => a.highlightId === highlightId)) {
+              return s;
+            }
+            return {
+              ...s,
+              anchors: [...currentAnchors, nextAnchor],
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        }),
       );
+
+      setLinkingStickyId(null);
+      setStatusHint("Connected line to sticky note");
+      window.setTimeout(() => setStatusHint(null), 1800);
     },
-    [spawnMarginCallout],
+    [],
   );
 
-  const handleCreateCalloutAtPoint = useCallback(
-    (pageId: string, localX: number, localY: number) => {
-      spawnMarginCallout(pageId, "point", localX, localY);
-    },
-    [spawnMarginCallout],
-  );
-
-  const handleUpdateCallout = useCallback((id: string, patch: Partial<MarginCallout>) => {
-    setHistory((prev) => ({
-      ...prev,
-      present: {
-        ...prev.present,
-        callouts: prev.present.callouts.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-      },
-    }));
-  }, []);
-
-  const handleDeleteCallout = useCallback((id: string) => {
-    setHistory((prev) =>
-      pushHistory(prev, {
-        ...prev.present,
-        callouts: prev.present.callouts.filter((c) => c.id !== id),
-      }),
-    );
-  }, []);
-
-  // Pass 3: Tactile Foldable Sticky Note creation
+  // Standalone Sticky Note drop anywhere on text or margins
   const handleCreateStickyAtWorld = useCallback(
     (worldX: number, worldY: number) => {
       const hitPage = findPageAtWorldPoint(worldX, worldY, frames, 0);
       const now = new Date().toISOString();
-      const width = 216;
-      const height = 168;
+      const width = 220;
+      const height = 164;
       const dropX = worldX - width * 0.25;
       const dropY = worldY - 24;
 
@@ -683,6 +690,7 @@ export function App() {
         folded: false,
         typedText: "",
         inkStrokes: [],
+        anchors: [],
         createdAt: now,
         updatedAt: now,
       };
@@ -709,6 +717,7 @@ export function App() {
   }, []);
 
   const handleDeleteSticky = useCallback((id: string) => {
+    setLinkingStickyId((curr) => (curr === id ? null : curr));
     setHistory((prev) =>
       pushHistory(prev, {
         ...prev.present,
@@ -753,25 +762,6 @@ export function App() {
     [camera.scale, drawerOpen, frames],
   );
 
-  const handleJumpToCallout = useCallback(
-    (c: MarginCallout) => {
-      const frame = frames.find((f) => f.id === c.pageId);
-      if (!frame) return;
-      const cardWorldX =
-        c.side === "right"
-          ? frame.x + frame.width + c.cardOffset.x + c.width / 2
-          : frame.x - c.cardOffset.x - c.width / 2;
-      const cardWorldY = frame.y + c.cardOffset.y + c.height / 2;
-      const usableCenterX = drawerOpen ? (window.innerWidth - 340) / 2 : window.innerWidth / 2;
-      setCamera((cam) => ({
-        ...cam,
-        x: usableCenterX - cardWorldX * cam.scale,
-        y: window.innerHeight * 0.42 - cardWorldY * cam.scale,
-      }));
-    },
-    [drawerOpen, frames],
-  );
-
   const handleJumpToSticky = useCallback(
     (s: StickyNote) => {
       let wx = s.x + s.width / 2;
@@ -798,17 +788,11 @@ export function App() {
 
   const handleClearCanvas = useCallback(() => {
     const p = history.present;
-    if (
-      p.strokes.length === 0 &&
-      p.highlights.length === 0 &&
-      p.callouts.length === 0 &&
-      p.stickies.length === 0
-    ) {
+    if (p.strokes.length === 0 && p.highlights.length === 0 && p.stickies.length === 0) {
       return;
     }
-    setHistory((prev) =>
-      pushHistory(prev, { strokes: [], highlights: [], callouts: [], stickies: [] }),
-    );
+    setLinkingStickyId(null);
+    setHistory((prev) => pushHistory(prev, { strokes: [], highlights: [], stickies: [] }));
   }, [history.present]);
 
   // Global keyboard shortcuts
@@ -859,6 +843,10 @@ export function App() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key.toLowerCase()) {
+        case "escape":
+          setLinkingStickyId(null);
+          setStatusHint(null);
+          break;
         case "p":
           setActiveTool("pencil-tool");
           break;
@@ -875,9 +863,6 @@ export function App() {
           break;
         case "a":
           setActiveTool("arrow");
-          break;
-        case "m":
-          setActiveTool("callout");
           break;
         case "s":
           setActiveTool("sticky");
@@ -901,10 +886,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleRedo, handleSnapReadingWidth, handleUndo]);
 
-  const drawerCount =
-    history.present.highlights.length +
-    history.present.callouts.length +
-    history.present.stickies.length;
+  const drawerCount = history.present.highlights.length + history.present.stickies.length;
   const totalAnnotations = history.present.strokes.length + drawerCount;
 
   return (
@@ -1052,16 +1034,15 @@ export function App() {
         onMoveFrame={handleMoveFrame}
         strokes={history.present.strokes}
         highlights={history.present.highlights}
-        callouts={history.present.callouts}
         stickies={history.present.stickies}
+        linkingStickyId={linkingStickyId}
         pulsingHighlightId={pulsingHighlightId}
         onCommitInkAndHighlight={handleCommitInkAndHighlight}
         onEraseItems={handleEraseItems}
-        onCreateCalloutAtHighlight={handleCreateCalloutAtHighlight}
-        onCreateCalloutAtPoint={handleCreateCalloutAtPoint}
-        onUpdateCallout={handleUpdateCallout}
-        onDeleteCallout={handleDeleteCallout}
+        onCreateStickyForHighlight={handleCreateStickyForHighlight}
         onCreateStickyAtWorld={handleCreateStickyAtWorld}
+        onToggleLinkMode={handleToggleLinkMode}
+        onLinkLineToSticky={handleLinkLineToSticky}
         onUpdateSticky={handleUpdateSticky}
         onDeleteSticky={handleDeleteSticky}
         camera={camera}
@@ -1085,15 +1066,12 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         highlights={history.present.highlights}
-        callouts={history.present.callouts}
         stickies={history.present.stickies}
         frames={frames}
         onJumpToHighlight={handleJumpToHighlight}
-        onJumpToCallout={handleJumpToCallout}
         onJumpToSticky={handleJumpToSticky}
-        onAttachCalloutToHighlight={handleCreateCalloutAtHighlight}
+        onCreateStickyForHighlight={handleCreateStickyForHighlight}
         onDeleteHighlight={handleDeleteHighlight}
-        onDeleteCallout={handleDeleteCallout}
         onDeleteSticky={handleDeleteSticky}
       />
 

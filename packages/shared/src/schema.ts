@@ -93,6 +93,14 @@ export type MarginCallout = z.infer<typeof MarginCalloutSchema>;
 export const StickyColorSchema = z.enum(["butter", "sage", "blush", "sky", "cream"]);
 export type StickyColor = z.infer<typeof StickyColorSchema>;
 
+export const StickyAnchorSchema = z.object({
+  id: z.string().min(1),
+  pageId: z.string().min(1),
+  highlightId: z.string().optional(),
+  point: z.object({ x: z.number(), y: z.number() }),
+});
+export type StickyAnchor = z.infer<typeof StickyAnchorSchema>;
+
 export const StickyNoteSchema = z.object({
   id: z.string().min(1),
   space: CoordinateSpaceSchema,
@@ -105,6 +113,7 @@ export const StickyNoteSchema = z.object({
   folded: z.boolean().default(false),
   typedText: z.string().default(""),
   inkStrokes: z.array(InkStrokeSchema).default([]),
+  anchors: z.array(StickyAnchorSchema).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

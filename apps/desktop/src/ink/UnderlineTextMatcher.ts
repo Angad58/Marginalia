@@ -254,13 +254,19 @@ export function matchPenUnderlineText(
 
 /**
  * Extracts tight page-local TextWordSpan[] from a rendered DOM page element (Demo Essay / Chrome Snapshots).
+ * When `useViewportOrigin` is true (inside a sandboxed iframe), coordinates are measured from the
+ * iframe viewport origin (0, 0) instead of `pageEl.getBoundingClientRect()` so body/margin offsets
+ * never shift highlights off-grid.
  */
 export function extractDomWordSpans(
   pageEl: HTMLElement,
   currentScale: number,
+  useViewportOrigin = false,
 ): TextWordSpan[] {
   const ownerDoc = pageEl.ownerDocument;
-  const pageRect = pageEl.getBoundingClientRect();
+  const pageRect = useViewportOrigin ? { left: 0, top: 0 } : pageEl.getBoundingClientRect();
+  const scrollX = useViewportOrigin ? (ownerDoc.defaultView?.scrollX ?? 0) : 0;
+  const scrollY = useViewportOrigin ? (ownerDoc.defaultView?.scrollY ?? 0) : 0;
   const scale = Math.max(0.05, currentScale);
   const spans: TextWordSpan[] = [];
 
@@ -290,8 +296,8 @@ export function extractDomWordSpans(
         spans.push({
           text: match[0],
           rect: {
-            x: (clientRect.left - pageRect.left) / scale,
-            y: (clientRect.top - pageRect.top) / scale,
+            x: (clientRect.left + scrollX - pageRect.left) / scale,
+            y: (clientRect.top + scrollY - pageRect.top) / scale,
             width: clientRect.width / scale,
             height: clientRect.height / scale,
           },

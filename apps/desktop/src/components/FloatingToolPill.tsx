@@ -5,7 +5,6 @@ import {
   Feather,
   GripVertical,
   Highlighter,
-  MessageSquarePlus,
   MousePointer2,
   Pencil,
   Redo2,
@@ -305,18 +304,8 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
 
       <button
         type="button"
-        className={`tool-btn ${activeTool === "callout" ? "tool-btn--active" : ""}`}
-        title="Margin Callout Note with Elastic Arrow (M)"
-        aria-pressed={activeTool === "callout"}
-        onClick={() => selectToolAndClose("callout")}
-      >
-        <MessageSquarePlus size={17} />
-      </button>
-
-      <button
-        type="button"
         className={`tool-btn ${activeTool === "sticky" ? "tool-btn--active" : ""}`}
-        title="Foldable Sticky Note (S)"
+        title="Sticky Note (S) — standalone or linked with arrows"
         aria-pressed={activeTool === "sticky"}
         onClick={() => selectToolAndClose("sticky")}
       >

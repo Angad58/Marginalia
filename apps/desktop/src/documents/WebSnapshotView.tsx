@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { extractDomWordSpans, type TextWordSpan } from "../ink/UnderlineTextMatcher";
 
 interface WebSnapshotViewProps {
@@ -16,7 +16,8 @@ interface WebSnapshotViewProps {
 /**
  * Renders a clipped Chrome webpage inside a script-disabled, CSS-isolated sandboxed iframe
  * at its exact frozen width so typography never reflows and ink stays anchored permanently.
- * When `selectable` is true, native mouse text selection and Ctrl+C work directly on the page.
+ * Waits for iframe fonts to settle and extracts word geometry from viewport origin (0, 0)
+ * normalized to `frozenWidth`, guaranteeing sub-pixel-exact highlight and underline alignment.
  */
 export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   pageId,
@@ -30,29 +31,32 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   onIframeRef,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const loadedRef = useRef(false);
 
   const measureAndExtract = useCallback(() => {
     const iframe = iframeRef.current;
     const doc = iframe?.contentDocument;
     if (!doc || !doc.body) return;
 
-    // Measure full unlocked vertical height including deep SPA containers
+    // Normalize against actual iframe CSS coordinate scale (handles Chromium zoom cleanly)
+    const docWidth = doc.documentElement.getBoundingClientRect().width;
+    const effectiveScale = docWidth > 0 ? docWidth / frozenWidth : 1;
+
     let maxChildBottom = 0;
-    const bodyRectTop = doc.body.getBoundingClientRect().top;
     for (const child of Array.from(doc.body.children)) {
-      const b = child.getBoundingClientRect().bottom - bodyRectTop;
+      const b = child.getBoundingClientRect().bottom / effectiveScale;
       if (b > maxChildBottom) maxChildBottom = b;
     }
 
     const measured = Math.max(
-      900,
+      760,
       Math.min(
         32000,
         Math.ceil(
           Math.max(
             doc.documentElement.scrollHeight,
             doc.body.scrollHeight,
-            maxChildBottom + 48,
+            maxChildBottom + 44,
           ),
         ),
       ),
@@ -61,11 +65,31 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
       onMeasuredHeight(pageId, measured);
     }
 
-    const spans = extractDomWordSpans(doc.body, 1);
+    const spans = extractDomWordSpans(doc.body, effectiveScale, true);
     if (spans.length > 0) {
       onWordSpansExtracted(pageId, spans);
     }
-  }, [frameHeight, onMeasuredHeight, onWordSpansExtracted, pageId]);
+  }, [frameHeight, frozenWidth, onMeasuredHeight, onWordSpansExtracted, pageId]);
+
+  // Re-extract cleanly after zoom settles in case Chromium alters inner subpixel metrics
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    const id = window.setTimeout(measureAndExtract, 120);
+    return () => window.clearTimeout(id);
+  }, [zoomScale, measureAndExtract]);
+
+  const handleLoad = () => {
+    loadedRef.current = true;
+    measureAndExtract();
+    const doc = iframeRef.current?.contentDocument;
+    if (doc?.fonts?.ready) {
+      void doc.fonts.ready.then(() => {
+        measureAndExtract();
+      });
+    }
+    window.setTimeout(measureAndExtract, 300);
+    window.setTimeout(measureAndExtract, 950);
+  };
 
   return (
     <div
@@ -86,11 +110,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         srcDoc={html}
         sandbox="allow-same-origin"
         scrolling="no"
-        onLoad={() => {
-          measureAndExtract();
-          window.setTimeout(measureAndExtract, 350);
-          window.setTimeout(measureAndExtract, 1100);
-        }}
+        onLoad={handleLoad}
         style={{
           width: frozenWidth,
           height: frameHeight,

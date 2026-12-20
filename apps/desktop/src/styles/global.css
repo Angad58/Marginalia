@@ -542,14 +542,15 @@ body,
   cursor: pointer;
 }
 
-/* Subtle bottom-left QuickShape / Palm hint toast */
+/* Subtle top-center QuickShape / Link mode hint toast (never overlaps bottom tool pill) */
 .status-toast {
   position: fixed;
-  bottom: 18px;
-  left: 16px;
-  z-index: 35;
-  padding: 6px 11px;
-  border-radius: 10px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 48;
+  padding: 6px 13px;
+  border-radius: 999px;
   background: var(--chrome-bg);
   border: 1px solid var(--chrome-border);
   backdrop-filter: blur(12px);
@@ -560,6 +561,7 @@ body,
   align-items: center;
   gap: 7px;
   box-shadow: var(--chrome-shadow);
+  white-space: nowrap;
 }
 
 .status-toast strong {
@@ -1350,4 +1352,25 @@ body,
 .pdf-selectable-word::selection {
   background: rgba(56, 132, 244, 0.28);
   color: transparent;
+}
+
+/* Unified Multi-Anchor Sticky Note Linking Styles */
+.sticky-note-card--linking .sticky-note-inner {
+  box-shadow:
+    0 0 0 2.5px var(--accent),
+    0 12px 28px rgba(24, 18, 10, 0.22);
+}
+
+.sticky-link-count {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  height: 16px;
+  min-width: 16px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.14);
+  color: inherit;
+  display: inline-grid;
+  place-items: center;
+  margin-left: 2px;
 }

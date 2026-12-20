@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type {
-  InkStroke,
-  MarginCallout,
-  PageFrame,
-  StickyNote,
-  TextHighlight,
-} from "@marginalia/shared";
+import type { InkStroke, PageFrame, StickyNote, TextHighlight } from "@marginalia/shared";
 import {
   createEmptyHistory,
   pushHistory,
@@ -39,58 +33,40 @@ const mockHighlight = (id: string): TextHighlight => ({
   createdAt: "2026-12-19T00:00:00Z",
 });
 
-const mockCallout = (id: string): MarginCallout => ({
-  id,
-  anchorType: "highlight",
-  anchorId: "h1",
-  pageId: "demo-p1",
-  anchorPoint: { x: 100, y: 200 },
-  side: "right",
-  cardOffset: { x: 42, y: 180 },
-  width: 228,
-  height: 116,
-  typedText: "Key insight",
-  inkStrokes: [],
-  color: "#FFFDF7",
-  createdAt: "2026-12-19T00:00:00Z",
-  updatedAt: "2026-12-19T00:00:00Z",
-});
-
 const mockSticky = (id: string): StickyNote => ({
   id,
-  space: "page",
-  pageId: "demo-p1",
-  x: 140,
+  space: "world",
+  x: 800,
   y: 260,
-  width: 216,
-  height: 168,
+  width: 224,
+  height: 160,
   color: "butter",
   folded: false,
-  typedText: "Re-read this paragraph",
+  typedText: "Connect top and bottom ideas",
   inkStrokes: [],
+  anchors: [
+    { id: "a1", pageId: "demo-p1", highlightId: "h1", point: { x: 200, y: 120 } },
+    { id: "a2", pageId: "demo-p1", point: { x: 240, y: 820 } },
+  ],
   createdAt: "2026-12-19T00:00:00Z",
   updatedAt: "2026-12-19T00:00:00Z",
 });
 
 describe("Studio Undo/Redo & Layout Helpers", () => {
-  it("supports unified strokes, highlights, callouts, and stickies undo/redo", () => {
+  it("supports unified strokes, highlights, and multi-anchor stickies undo/redo", () => {
     let h = createEmptyHistory();
     const s1 = mockStroke("1");
     const hl1 = mockHighlight("h1");
-    const c1 = mockCallout("c1");
     const st1 = mockSticky("st1");
 
-    h = pushHistory(h, { strokes: [s1], highlights: [hl1], callouts: [], stickies: [] });
-    h = pushHistory(h, { strokes: [s1], highlights: [hl1], callouts: [c1], stickies: [st1] });
-    expect(h.present.callouts.map((c) => c.id)).toEqual(["c1"]);
-    expect(h.present.stickies.map((s) => s.id)).toEqual(["st1"]);
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [] });
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [st1] });
+    expect(h.present.stickies[0]?.anchors).toHaveLength(2);
 
     h = undoHistory(h);
-    expect(h.present.callouts).toHaveLength(0);
     expect(h.present.stickies).toHaveLength(0);
 
     h = redoHistory(h);
-    expect(h.present.callouts.map((c) => c.id)).toEqual(["c1"]);
     expect(h.present.stickies.map((s) => s.id)).toEqual(["st1"]);
   });
 

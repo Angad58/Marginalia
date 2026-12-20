@@ -27,6 +27,9 @@ const CONSERVATIVE_CLUTTER_SELECTORS = [
 const NAV_CHROME_SELECTOR =
   "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar']";
 
+const FLOATING_POPOVER_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*='popover' i], [class*='tooltip' i]";
+
 function absolutizeUrl(raw: string, baseHref: string): string {
   try {
     return new URL(raw, baseHref).href;
@@ -473,9 +476,25 @@ async function buildCleanPaperHtml(
   if (options.stripClutter) applyClutterStrip(clonedArticle);
   stripScriptsAndUnsafeAttrs(clonedArticle);
 
-  // Strip nested navigation rails / toolbars / course outlines inside the container
-  for (const chrome of Array.from(clonedArticle.querySelectorAll(NAV_CHROME_SELECTOR))) {
+  // Strip nested navigation rails, floating Radix popovers, tooltips, and Tutor dialogs
+  for (const chrome of Array.from(
+    clonedArticle.querySelectorAll(`${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`),
+  )) {
     chrome.remove();
+  }
+
+  // Strip excessive nested layout widths/margins so Clean Paper Mode has crisp, tight book margins
+  for (const box of Array.from(
+    clonedArticle.querySelectorAll<HTMLElement>("div, section, main, article"),
+  )) {
+    box.removeAttribute("class");
+    box.style.removeProperty("width");
+    box.style.removeProperty("min-width");
+    box.style.removeProperty("max-width");
+    box.style.removeProperty("margin-left");
+    box.style.removeProperty("margin-right");
+    box.style.removeProperty("padding-left");
+    box.style.removeProperty("padding-right");
   }
 
   // Absolutize hyperlinks
@@ -534,9 +553,9 @@ async function buildCleanPaperHtml(
     user-select: text;
   }
   .mg-paper {
-    max-width: 650px;
+    max-width: 652px;
     margin: 0 auto;
-    padding: 60px 56px 76px;
+    padding: 44px 44px 64px;
   }
   .mg-kicker {
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
@@ -620,15 +639,35 @@ async function buildExactVisualHtml(
   win: Window,
   options: CaptureOptions,
 ): Promise<{ title: string; html: string; frozenWidth: number }> {
-  // Capture the TRUE full rendered width of the user's Chrome tab (never artificially cut off at 1200px!)
   const realViewportWidth = Math.round(
     Math.max(doc.documentElement.clientWidth || 0, win.innerWidth || 0, 1024),
   );
-  const frozenWidth = Math.min(2400, realViewportWidth);
-
   const activeRoot = findActiveVisibleArticleRoot(doc, win);
   const title = extractVisibleTitle(activeRoot, doc, win);
   const baseHref = doc.location.href;
+
+  // Measure horizontal bounds of real visible content so giant blank left/right viewport gutters are trimmed
+  let minContentLeft = realViewportWidth;
+  let maxContentRight = 0;
+  for (const el of Array.from(
+    doc.body.querySelectorAll("h1, h2, h3, p, article, main, pre, blockquote, table, details, img"),
+  )) {
+    if (!isLiveElementVisible(el, win)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 12 || r.height < 8) continue;
+    if (r.left >= 0 && r.left < minContentLeft) minContentLeft = r.left;
+    if (r.right <= realViewportWidth + 4 && r.right > maxContentRight) maxContentRight = r.right;
+  }
+
+  let cropShiftX = 0;
+  let frozenWidth = Math.min(2400, realViewportWidth);
+  const contentSpan = maxContentRight - minContentLeft;
+  // Trim outer blank gutters when the page leaves > 180px of empty space on left & right combined
+  if (contentSpan >= 420 && realViewportWidth - contentSpan > 180) {
+    const padX = 48;
+    cropShiftX = Math.max(0, Math.floor(minContentLeft - padX));
+    frozenWidth = Math.min(2400, Math.max(740, Math.ceil(contentSpan + padX * 2)));
+  }
 
   const meta = markLiveDomMetadata(doc.body, win, options.expandDropdowns);
   let clonedBody: HTMLElement;
@@ -642,8 +681,11 @@ async function buildExactVisualHtml(
     meta.cleanup();
   }
 
-  // Keep layout intact, unlock 100vh inner scroll traps, expand dropdowns, remove floating fixed overlays
+  // Unlock 100vh inner scroll traps, expand dropdowns, remove floating fixed overlays & popovers
   applyCloneCleanup(clonedBody, true);
+  for (const pop of Array.from(clonedBody.querySelectorAll(FLOATING_POPOVER_SELECTOR))) {
+    pop.remove();
+  }
   if (options.stripClutter) applyClutterStrip(clonedBody);
   stripScriptsAndUnsafeAttrs(clonedBody);
 
@@ -661,10 +703,18 @@ async function buildExactVisualHtml(
     .join("\n");
 
   const freezeOverrides = `
-    html, body {
+    html {
       width: ${frozenWidth}px !important;
-      min-width: ${frozenWidth}px !important;
-      max-width: ${frozenWidth}px !important;
+      overflow-x: hidden !important;
+      overflow-y: visible !important;
+      height: auto !important;
+      background-color: ${bodyComputed.backgroundColor && bodyComputed.backgroundColor !== "rgba(0, 0, 0, 0)" ? bodyComputed.backgroundColor : htmlComputed.backgroundColor || "#ffffff"};
+    }
+    body {
+      width: ${realViewportWidth}px !important;
+      min-width: ${realViewportWidth}px !important;
+      margin-left: ${cropShiftX > 0 ? `-${cropShiftX}px` : "0"} !important;
+      margin-top: 0 !important;
       height: auto !important;
       min-height: auto !important;
       max-height: none !important;
@@ -717,7 +767,7 @@ export async function captureCurrentPage(options: CaptureOptions): Promise<ClipP
       sourceUrl: document.location.href,
       captureMode: "clean-paper",
       clutterStripped: options.stripClutter,
-      frozenWidth: 780,
+      frozenWidth: 740,
       html,
       assets: {},
     };

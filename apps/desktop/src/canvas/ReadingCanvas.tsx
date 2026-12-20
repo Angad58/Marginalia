@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GripHorizontal, MessageSquarePlus } from "lucide-react";
+import { GripHorizontal, StickyNote as StickyIcon } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   clampZoom,
@@ -14,12 +14,10 @@ import {
   type InkPoint,
   type InkStroke,
   type InkToolKind,
-  type MarginCallout,
   type PageFrame,
   type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
-import { MarginCalloutLayer } from "../annotations/MarginCalloutLayer";
 import { StickyNoteLayer } from "../annotations/StickyNoteLayer";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
@@ -48,16 +46,21 @@ interface ReadingCanvasProps {
   onMoveFrame: (frameId: string, x: number, y: number) => void;
   strokes: InkStroke[];
   highlights: TextHighlight[];
-  callouts: MarginCallout[];
   stickies: StickyNote[];
+  linkingStickyId: string | null;
   pulsingHighlightId: string | null;
   onCommitInkAndHighlight: (stroke: InkStroke | null, highlight: TextHighlight | null) => void;
   onEraseItems: (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => void;
-  onCreateCalloutAtHighlight: (highlight: TextHighlight) => void;
-  onCreateCalloutAtPoint: (pageId: string, localX: number, localY: number) => void;
-  onUpdateCallout: (id: string, patch: Partial<MarginCallout>) => void;
-  onDeleteCallout: (id: string) => void;
+  onCreateStickyForHighlight: (highlight: TextHighlight) => void;
   onCreateStickyAtWorld: (worldX: number, worldY: number) => void;
+  onToggleLinkMode: (stickyId: string) => void;
+  onLinkLineToSticky: (
+    stickyId: string,
+    pageId: string,
+    localX: number,
+    localY: number,
+    highlightId?: string,
+  ) => void;
   onUpdateSticky: (id: string, patch: Partial<StickyNote>) => void;
   onDeleteSticky: (id: string) => void;
   camera: CameraState;
@@ -79,8 +82,8 @@ interface ReadingCanvasProps {
 const PALM_REJECTION_WINDOW_MS = 380;
 const QUICKSHAPE_DWELL_MS = 320;
 const QUICKSHAPE_STILL_PX = 5.5;
-/** Shift matched text underlines slightly below descenders so letters remain crisp */
-const UNDERLINE_CLEARANCE_PX = 3.5;
+/** Subtle clearance right below word box so underline doesn't cut letters OR float far away */
+const UNDERLINE_CLEARANCE_PX = 0.5;
 /** Increased translucency on text underlines so descenders stay readable */
 const UNDERLINE_OPACITY = 0.56;
 
@@ -100,16 +103,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onMoveFrame,
   strokes,
   highlights,
-  callouts,
   stickies,
+  linkingStickyId,
   pulsingHighlightId,
   onCommitInkAndHighlight,
   onEraseItems,
-  onCreateCalloutAtHighlight,
-  onCreateCalloutAtPoint,
-  onUpdateCallout,
-  onDeleteCallout,
+  onCreateStickyForHighlight,
   onCreateStickyAtWorld,
+  onToggleLinkMode,
+  onLinkLineToSticky,
   onUpdateSticky,
   onDeleteSticky,
   camera,
@@ -427,7 +429,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
           const avgY = (shape.y1 + shape.y2) / 2;
           if (avgY < targetY) {
-            const deltaY = Math.min(8, targetY - avgY);
+            const deltaY = Math.min(5, targetY - avgY);
             current.stroke.snappedShape = {
               ...shape,
               y1: shape.y1 + deltaY,
@@ -671,31 +673,37 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
     const world = screenToWorld(sx, sy, cameraRef.current);
 
-    // 4. STICKY NOTE TOOL -> Drop a tactile foldable sticky anywhere on text or margins
-    if (activeTool === "sticky") {
-      onCreateStickyAtWorld(world.x, world.y);
-      return;
-    }
-
-    // 5. MARGIN CALLOUT TOOL -> Anchor to highlight under click, or exact line on page
-    if (activeTool === "callout") {
+    // 4. LINKING MODE -> One-click connect any underline, highlight, or line to the chosen Sticky Note
+    if (linkingStickyId) {
       const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 16);
       if (!hitPage) {
-        onStatusHint("Click any line or highlight on a page to attach a Margin Note");
-        window.setTimeout(() => onStatusHint(null), 2200);
+        onStatusHint("Click any underline, highlight, or line on a page to connect it");
         return;
       }
       const existingHl = highlightsRef.current.find(
         (h) =>
           h.pageId === hitPage.id &&
-          hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 12),
+          hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 14),
       );
-      if (existingHl) {
-        onCreateCalloutAtHighlight(existingHl);
+      const local = worldToPageLocal(world.x, world.y, hitPage);
+      if (existingHl && existingHl.rects[0]) {
+        const r = existingHl.rects[0];
+        onLinkLineToSticky(
+          linkingStickyId,
+          hitPage.id,
+          r.x + r.width / 2,
+          r.y + r.height / 2,
+          existingHl.id,
+        );
       } else {
-        const local = worldToPageLocal(world.x, world.y, hitPage);
-        onCreateCalloutAtPoint(hitPage.id, local.x, local.y);
+        onLinkLineToSticky(linkingStickyId, hitPage.id, local.x, local.y);
       }
+      return;
+    }
+
+    // 5. STICKY NOTE TOOL -> Drop a tactile foldable sticky anywhere on text or margins
+    if (activeTool === "sticky") {
+      onCreateStickyAtWorld(world.x, world.y);
       return;
     }
 
@@ -956,7 +964,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 Math.max(1, finalStroke.points.length);
             }
 
-            const deltaY = avgY < targetY ? Math.min(8, targetY - avgY) : 0;
+            const deltaY = avgY < targetY ? Math.min(5, targetY - avgY) : 0;
             finalStroke = {
               ...finalStroke,
               opacity: UNDERLINE_OPACITY,
@@ -1044,19 +1052,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     backgroundPosition: `${camera.x % gridStep}px ${camera.y % gridStep}px`,
   };
 
-  const isSelectMode = activeTool === "select" && !spacePressed;
+  const isSelectMode = activeTool === "select" && !spacePressed && !linkingStickyId;
 
   const cursorMode = isPanning
     ? "grabbing"
-    : spacePressed || activeTool === "hand"
-      ? "grab"
-      : activeTool === "select"
-        ? "select"
-        : activeTool === "eraser"
-          ? "eraser"
-          : activeTool === "callout" || activeTool === "sticky"
-            ? "place"
-            : "draw";
+    : linkingStickyId
+      ? "place"
+      : spacePressed || activeTool === "hand"
+        ? "grab"
+        : activeTool === "select"
+          ? "select"
+          : activeTool === "eraser"
+            ? "eraser"
+            : activeTool === "sticky"
+              ? "place"
+              : "draw";
 
   const isFrameVisible = (frame: PageFrame): boolean => {
     const top = frame.y * camera.scale + camera.y;
@@ -1186,30 +1196,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       {/* Low-Latency Active Wet Ink Canvas (desynchronized: true) */}
       <canvas ref={wetCanvasRef} className="ink-layer ink-layer--wet" />
 
-      {/* Pass 3: Collision-Free Margin Callout Notes + Live Elastic Bézier Arrows */}
-      <MarginCalloutLayer
-        callouts={callouts}
+      {/* Unified Tactile Foldable Sticky Notes + Live Multi-Line Elastic Arrows */}
+      <StickyNoteLayer
+        stickies={stickies}
         highlights={highlights}
         frames={frames}
         camera={camera}
         theme={theme}
         inkColor={noteInkColor}
-        onUpdateCallout={onUpdateCallout}
-        onDeleteCallout={onDeleteCallout}
-      />
-
-      {/* Pass 3: Tactile Foldable Sticky Notes */}
-      <StickyNoteLayer
-        stickies={stickies}
-        frames={frames}
-        camera={camera}
-        theme={theme}
-        inkColor={noteInkColor}
+        linkingStickyId={linkingStickyId}
+        onToggleLinkMode={onToggleLinkMode}
         onUpdateSticky={onUpdateSticky}
         onDeleteSticky={onDeleteSticky}
       />
 
-      {/* Quick one-tap "+ Margin Note" pill right beside a freshly highlighted/underlined line */}
+      {/* Quiet one-tap "Add a note" micro-pill right beside a freshly highlighted/underlined line */}
       {recentHighlight && quickPillPos && (
         <button
           type="button"
@@ -1217,12 +1218,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           style={{ left: quickPillPos.left, top: quickPillPos.top }}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
-            onCreateCalloutAtHighlight(recentHighlight);
+            onCreateStickyForHighlight(recentHighlight);
             setRecentHighlight(null);
           }}
         >
-          <MessageSquarePlus size={13} />
-          <span>Add Margin Note</span>
+          <StickyIcon size={13} />
+          <span>Add a note</span>
         </button>
       )}
     </div>

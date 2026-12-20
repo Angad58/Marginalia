@@ -1,20 +1,17 @@
 import React, { useMemo, useState } from "react";
-import { BookMarked, MessageSquarePlus, Search, StickyNote as StickyIcon, Trash2, X } from "lucide-react";
-import type { MarginCallout, PageFrame, StickyNote, TextHighlight } from "@marginalia/shared";
+import { BookMarked, Search, StickyNote as StickyIcon, Trash2, X } from "lucide-react";
+import type { PageFrame, StickyNote, TextHighlight } from "@marginalia/shared";
 
 interface HighlightsDrawerProps {
   open: boolean;
   onClose: () => void;
   highlights: TextHighlight[];
-  callouts: MarginCallout[];
   stickies: StickyNote[];
   frames: PageFrame[];
   onJumpToHighlight: (highlight: TextHighlight) => void;
-  onJumpToCallout: (callout: MarginCallout) => void;
   onJumpToSticky: (sticky: StickyNote) => void;
-  onAttachCalloutToHighlight: (highlight: TextHighlight) => void;
+  onCreateStickyForHighlight: (highlight: TextHighlight) => void;
   onDeleteHighlight: (highlightId: string) => void;
-  onDeleteCallout: (calloutId: string) => void;
   onDeleteSticky: (stickyId: string) => void;
 }
 
@@ -24,15 +21,12 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
   open,
   onClose,
   highlights,
-  callouts,
   stickies,
   frames,
   onJumpToHighlight,
-  onJumpToCallout,
   onJumpToSticky,
-  onAttachCalloutToHighlight,
+  onCreateStickyForHighlight,
   onDeleteHighlight,
-  onDeleteCallout,
   onDeleteSticky,
 }) => {
   const [query, setQuery] = useState("");
@@ -68,14 +62,6 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
       });
   }, [filter, highlights, pageNumberById, q]);
 
-  const filteredCallouts = useMemo(() => {
-    if (filter === "pen-underline" || filter === "mouse-highlight") return [];
-    return callouts.filter((c) => {
-      if (!q) return true;
-      return c.typedText.toLowerCase().includes(q);
-    });
-  }, [callouts, filter, q]);
-
   const filteredStickies = useMemo(() => {
     if (filter === "pen-underline" || filter === "mouse-highlight") return [];
     return stickies.filter((s) => {
@@ -86,9 +72,8 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
 
   if (!open) return null;
 
-  const totalCount = highlights.length + callouts.length + stickies.length;
-  const visibleCount =
-    filteredHighlights.length + filteredCallouts.length + filteredStickies.length;
+  const totalCount = highlights.length + stickies.length;
+  const visibleCount = filteredHighlights.length + filteredStickies.length;
 
   return (
     <aside className="highlights-drawer" aria-label="Highlights and Notes">
@@ -115,7 +100,7 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
           <input
             type="text"
             className="drawer-search-input"
-            placeholder="Search underlines, margin notes & stickies…"
+            placeholder="Search underlines, highlights & sticky notes…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -149,10 +134,9 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
           <div className="drawer-empty">
             {totalCount === 0 ? (
               <>
-                Underline with your <strong>Pencil</strong>, sweep with the{" "}
-                <strong>Line-Aware Highlighter</strong>, attach a <strong>Margin Note</strong>, or
-                drop a <strong>Sticky Note</strong>—everything stays indexed here for one-click
-                jumping.
+                Underline with your <strong>Pencil</strong>, highlight with the{" "}
+                <strong>Line-Aware Highlighter</strong>, or attach a <strong>Sticky Note</strong>—
+                everything stays indexed here for one-click jumping.
               </>
             ) : (
               <>No matching entries for “{query}”.</>
@@ -187,13 +171,13 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
                       <button
                         type="button"
                         className="highlight-card-delete"
-                        title="Attach a Margin Callout Note with arrow"
+                        title="Add a note (linked sticky)"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onAttachCalloutToHighlight(hl);
+                          onCreateStickyForHighlight(hl);
                         }}
                       >
-                        <MessageSquarePlus size={13} />
+                        <StickyIcon size={13} />
                       </button>
                       <button
                         type="button"
@@ -222,50 +206,13 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
               );
             })}
 
-            {filteredCallouts.map((c) => {
-              const pageNum = pageNumberById.get(c.pageId) ?? 1;
-              return (
-                <div
-                  key={c.id}
-                  role="button"
-                  tabIndex={0}
-                  className="highlight-card"
-                  onClick={() => onJumpToCallout(c)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onJumpToCallout(c);
-                    }
-                  }}
-                >
-                  <div className="highlight-card-meta">
-                    <span className="highlight-card-badge">
-                      <MessageSquarePlus size={12} />
-                      <span>Margin Note</span>
-                      <span>· Page {pageNum}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="highlight-card-delete"
-                      title="Delete margin note"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteCallout(c.id);
-                      }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                  <p className="highlight-card-quote">
-                    {c.typedText.trim() ||
-                      (c.inkStrokes.length > 0 ? "Handwritten margin note" : "Empty margin note")}
-                  </p>
-                </div>
-              );
-            })}
-
             {filteredStickies.map((s) => {
-              const pageNum = s.pageId ? pageNumberById.get(s.pageId) : undefined;
+              const anchorCount = (s.anchors ?? []).length;
+              const pageNum = s.pageId
+                ? pageNumberById.get(s.pageId)
+                : s.anchors?.[0]?.pageId
+                  ? pageNumberById.get(s.anchors[0].pageId)
+                  : undefined;
               return (
                 <div
                   key={s.id}
@@ -283,7 +230,11 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
                   <div className="highlight-card-meta">
                     <span className="highlight-card-badge">
                       <StickyIcon size={12} />
-                      <span>Sticky Note{s.folded ? " (Folded)" : ""}</span>
+                      <span>
+                        Sticky Note
+                        {anchorCount > 0 ? ` · ${anchorCount} linked` : ""}
+                        {s.folded ? " (Folded)" : ""}
+                      </span>
                       {pageNum && <span>· Page {pageNum}</span>}
                     </span>
                     <button
@@ -300,7 +251,7 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
                   </div>
                   <p className="highlight-card-quote">
                     {s.typedText.trim() ||
-                      (s.inkStrokes.length > 0 ? "Handwritten sticky note" : "Empty sticky note")}
+                      (s.inkStrokes.length > 0 ? "Handwritten note" : "Empty sticky note")}
                   </p>
                 </div>
               );

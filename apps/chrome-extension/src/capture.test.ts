@@ -85,14 +85,16 @@ describe("Chrome Extension SPA Capture Engine", () => {
     expect(payload.html).not.toContain("1.3 RSI and intelligence explosion");
   });
 
-  it("Exact Visual Snapshot preserves full 1920px width and unlocks both inner scroll container and ancestor h-screen flex shell", async () => {
+  it("Exact Visual Snapshot trims empty outer viewport gutters and unlocks inner scroll + ancestor flex shell", async () => {
     const payload = await captureCurrentPage({
       captureMode: "exact",
       stripClutter: false,
       expandDropdowns: true,
     });
 
-    expect(payload.frozenWidth).toBe(1920);
+    // Content occupies x=420..1340 (920px wide) inside 1920px viewport -> trimmed cleanly to ~1016px (+48px each side)
+    expect(payload.frozenWidth).toBeGreaterThanOrEqual(980);
+    expect(payload.frozenWidth).toBeLessThan(1200);
     expect(payload.title).toBe("Perspectives and disagreements");
     expect(payload.html).toContain('id="app-shell"');
     expect(payload.html).toContain('data-mg-unlock-scroll="1"');
