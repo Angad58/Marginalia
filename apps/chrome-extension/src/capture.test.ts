@@ -222,4 +222,76 @@ describe("Chrome Extension SPA Capture Engine", () => {
     expect(payload.html).toContain("Center for AI Safety");
     expect(payload.html).not.toContain("Module 20 Overview");
   });
+
+  it("Never produces a blank page when Tailwind `outline-none` or Shadcn `group/sidebar-wrapper` wraps the entire app (both modes)", async () => {
+    document.title = "The Three AI Pills | 2.2 Why people disagree | Lens Academy";
+    document.body.innerHTML = `
+      <div id="root-provider" class="group/sidebar-wrapper tooltip-provider flex min-h-svh w-full">
+        <aside id="nav-sidebar" class="w-80 fixed">
+          <nav><a href="#a">1.1 Perspectives</a><a href="#b">2.2 Why people disagree</a></nav>
+        </aside>
+        <main id="lesson-main" class="flex-1 ml-80 focus:outline-none">
+          <div id="scroll-viewport" class="h-full w-full outline-none">
+            <div id="prose-column" class="max-w-2xl mx-auto outline-none">
+              <h1>The Three AI Pills</h1>
+              <p>I see unpilled people. Where do I see them? Everywhere. The majority of people have not taken the first pill.</p>
+              <p>Most people have no idea what frontier AIs can do for them. They are unaware of coding agents.</p>
+              <div>
+                <button id="omit-btn">&gt; [...]</button>
+                <div id="omit-body" style="display:none;"><p>Hidden omitted paragraph revealed on click.</p></div>
+              </div>
+              <p>Even fully taking the first AI pill is a big deal. Existing AI unlocks tons of cool things.</p>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+
+    mockRect(document.getElementById("root-provider")!, { left: 0, top: 0, width: 1920, height: 1000 });
+    mockRect(document.getElementById("nav-sidebar")!, { left: 0, top: 0, width: 320, height: 1000 });
+    mockRect(document.getElementById("lesson-main")!, { left: 320, top: 0, width: 1600, height: 1000 });
+    mockRect(document.getElementById("scroll-viewport")!, { left: 320, top: 0, width: 1600, height: 1000 });
+    const col = document.getElementById("prose-column")!;
+    mockRect(col, { left: 640, top: 40, width: 640, height: 920 });
+    for (const child of Array.from(col.querySelectorAll("*"))) {
+      if (child.id === "omit-body" || child.closest("#omit-body")) {
+        mockRect(child, { width: 0, height: 0 });
+      } else {
+        mockRect(child, { left: 640, top: 100, width: 640, height: 40 });
+      }
+    }
+
+    const omitBtn = document.getElementById("omit-btn")!;
+    const omitBody = document.getElementById("omit-body")!;
+    omitBtn.addEventListener("click", () => {
+      const open = omitBody.style.display !== "none";
+      omitBody.style.display = open ? "none" : "block";
+      mockRect(omitBody, open ? { width: 0, height: 0 } : { left: 640, top: 240, width: 640, height: 50 });
+      const p = omitBody.querySelector("p");
+      if (p) mockRect(p, open ? { width: 0, height: 0 } : { left: 640, top: 244, width: 640, height: 42 });
+    });
+
+    const exact = await captureCurrentPage({
+      captureMode: "exact",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+    expect(exact.title).toBe("The Three AI Pills");
+    expect(exact.frozenWidth).toBeGreaterThanOrEqual(680);
+    expect(exact.frozenWidth).toBeLessThanOrEqual(760);
+    expect(exact.html).toContain("I see unpilled people.");
+    expect(exact.html).toContain("Hidden omitted paragraph revealed on click.");
+    expect(exact.html).not.toContain("1.1 Perspectives");
+
+    const clean = await captureCurrentPage({
+      captureMode: "clean-paper",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+    expect(clean.title).toBe("The Three AI Pills");
+    expect(clean.frozenWidth).toBe(660);
+    expect(clean.html).toContain("I see unpilled people.");
+    expect(clean.html).toContain("Hidden omitted paragraph revealed on click.");
+    expect(clean.html).not.toContain("1.1 Perspectives");
+  });
 });

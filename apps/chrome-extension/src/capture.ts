@@ -24,11 +24,14 @@ const CONSERVATIVE_CLUTTER_SELECTORS = [
   "[class*='subscribe-modal' i]",
 ];
 
+// STRICT semantic selectors only — NEVER use fuzzy `[class*='outline']` or `[class*='sidebar']`
+// wildcards because Tailwind (`outline-none`) and Shadcn (`group/sidebar-wrapper`) put those
+// tokens on root app shells and article viewports, which would delete the entire article!
 const NAV_CHROME_SELECTOR =
-  "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar'], [role='tree'], [role='tablist'], [class*='sidebar' i], [class*='curriculum' i], [class*='course-nav' i], [class*='outline' i], [data-mg-overlay]";
+  "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar'], [role='tree'], [role='tablist'], [data-mg-overlay]";
 
 const FLOATING_POPOVER_SELECTOR =
-  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*='popover' i], [class*='tooltip' i], [data-mg-overlay]";
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-mg-overlay]";
 
 function absolutizeUrl(raw: string, baseHref: string): string {
   try {
@@ -683,9 +686,32 @@ function applyClutterStrip(root: ParentNode): void {
   }
 }
 
+/**
+ * Safely strips chrome/popover nodes from a cloned article while REFUSING to delete any element
+ * that holds substantial non-link article prose (prevents ever producing a blank page!).
+ */
+function safeRemoveChromeNodes(clonedRoot: Element, selector: string): void {
+  for (const el of Array.from(clonedRoot.querySelectorAll(selector))) {
+    if (el === clonedRoot) continue;
+    const paragraphs = el.querySelectorAll("p").length;
+    if (paragraphs >= 3) {
+      const totalChars = (el.textContent || "").trim().length;
+      let linkChars = 0;
+      for (const a of Array.from(el.querySelectorAll("a"))) {
+        linkChars += (a.textContent || "").trim().length;
+      }
+      if (totalChars - linkChars >= 350) {
+        continue;
+      }
+    }
+    el.remove();
+  }
+}
+
 function applyCloneCleanup(clone: Element, removeFixed: boolean): void {
   // Remove nodes that were truly hidden on the live page (prevents leaking offscreen SPA routes!)
   for (const hidden of Array.from(clone.querySelectorAll("[data-mg-hidden]"))) {
+    if (hidden === clone) continue;
     hidden.remove();
   }
 
@@ -718,6 +744,10 @@ function applyCloneCleanup(clone: Element, removeFixed: boolean): void {
 
   if (removeFixed) {
     for (const fixed of Array.from(clone.querySelectorAll("[data-mg-fixed]"))) {
+      if (fixed === clone) continue;
+      if (fixed.querySelectorAll("p").length >= 3 && (fixed.textContent || "").trim().length >= 350) {
+        continue;
+      }
       fixed.remove();
     }
   }
@@ -752,11 +782,17 @@ async function buildCleanPaperHtml(
   if (options.stripClutter) applyClutterStrip(clonedArticle);
   stripScriptsAndUnsafeAttrs(clonedArticle);
 
-  // Strip nested navigation rails, floating Radix popovers, tooltips, and Tutor dialogs
-  for (const chrome of Array.from(
-    clonedArticle.querySelectorAll(`${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`),
-  )) {
-    chrome.remove();
+  // Strip nested navigation rails, floating Radix popovers, tooltips, and Tutor dialogs safely
+  safeRemoveChromeNodes(clonedArticle, `${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`);
+
+  // Non-blank fallback safety guard: if cleanup ever emptied the clone on an unusual SPA, restore raw activeRoot prose
+  if (
+    (clonedArticle.textContent || "").trim().length < 40 &&
+    (activeRoot.textContent || "").trim().length >= 80
+  ) {
+    clonedArticle = activeRoot.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(clonedArticle, activeRoot, doc);
+    stripScriptsAndUnsafeAttrs(clonedArticle);
   }
 
   // Strip excessive nested layout widths/margins so Clean Paper Mode has crisp, tight book margins
@@ -1080,12 +1116,18 @@ async function buildExactVisualHtml(
     disclosures.restore();
   }
 
-  // Unlock inner scroll traps, expand dropdowns, remove floating fixed overlays, nav chrome & popovers
+  // Unlock inner scroll traps, expand dropdowns, remove floating fixed overlays, nav chrome & popovers safely
   applyCloneCleanup(clonedArticle, true);
-  for (const pop of Array.from(
-    clonedArticle.querySelectorAll(`${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`),
-  )) {
-    pop.remove();
+  safeRemoveChromeNodes(clonedArticle, `${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`);
+
+  // Non-blank fallback safety guard: NEVER allow an Exact Visual Snapshot to return an empty page
+  if (
+    (clonedArticle.textContent || "").trim().length < 40 &&
+    (activeRoot.textContent || "").trim().length >= 80
+  ) {
+    clonedArticle = activeRoot.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(clonedArticle, activeRoot, doc);
+    stripScriptsAndUnsafeAttrs(clonedArticle);
   }
   for (const gutter of Array.from(clonedArticle.querySelectorAll<HTMLElement>("[data-mg-reset-gutter]"))) {
     gutter.style.removeProperty("width");
