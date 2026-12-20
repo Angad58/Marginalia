@@ -4,6 +4,7 @@ import {
   Eraser,
   Feather,
   GripVertical,
+  Hand,
   Highlighter,
   MousePointer2,
   Pencil,
@@ -109,17 +110,20 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
     clearHoverTimers();
     hoverOpenTimer.current = window.setTimeout(() => {
       setOpenMenu("pencil");
-    }, 240);
+    }, 40);
   };
 
   const handlePencilMouseLeave = () => {
     clearHoverTimers();
     hoverCloseTimer.current = window.setTimeout(() => {
       setOpenMenu((curr) => (curr === "pencil" ? "none" : curr));
-    }, 220);
+    }, 180);
   };
 
+  const longPressOpenedRef = useRef(false);
+
   const handlePencilPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    longPressOpenedRef.current = false;
     if (e.button === 2 || (e.pointerType === "pen" && (e.buttons & 2) !== 0)) {
       e.preventDefault();
       clearLongPress();
@@ -129,8 +133,9 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
     if (e.pointerType === "pen" || e.pointerType === "touch") {
       clearLongPress();
       longPressTimer.current = window.setTimeout(() => {
+        longPressOpenedRef.current = true;
         setOpenMenu("pencil");
-      }, 340);
+      }, 150);
     }
   };
 
@@ -203,8 +208,18 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
 
       <button
         type="button"
+        className={`tool-btn ${activeTool === "hand" ? "tool-btn--active" : ""}`}
+        title="Pan & Scroll (G / Space / Middle-click / HP Pen side button)"
+        aria-pressed={activeTool === "hand"}
+        onClick={() => selectToolAndClose("hand")}
+      >
+        <Hand size={17} />
+      </button>
+
+      <button
+        type="button"
         className={`tool-btn ${activeTool === "select" ? "tool-btn--active" : ""}`}
-        title="Select & Copy Text (V) — HP Pen still writes immediately"
+        title="Select & Copy Text or Delete Marks (V) — Middle-click still pans"
         aria-pressed={activeTool === "select"}
         onClick={() => selectToolAndClose("select")}
       >
@@ -220,11 +235,21 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <button
           type="button"
           className={`tool-btn ${activeTool === "pencil-tool" ? "tool-btn--active" : ""}`}
-          title={`${pencilMode === "thin" ? "Thin Pencil" : "Graphite Pencil"} (P) — Hover, right-click, or hold to switch mode`}
+          title={`${pencilMode === "thin" ? "Thin Pencil" : "Graphite Pencil"} (P) — Tap again, hover, right-click, or hold to switch mode`}
           aria-pressed={activeTool === "pencil-tool"}
           aria-haspopup="menu"
           aria-expanded={openMenu === "pencil"}
-          onClick={() => onSelectTool("pencil-tool")}
+          onClick={() => {
+            if (longPressOpenedRef.current) {
+              longPressOpenedRef.current = false;
+              return;
+            }
+            if (activeTool === "pencil-tool") {
+              setOpenMenu((curr) => (curr === "pencil" ? "none" : "pencil"));
+            } else {
+              onSelectTool("pencil-tool");
+            }
+          }}
           onPointerDown={handlePencilPointerDown}
           onPointerUp={clearLongPress}
           onPointerCancel={clearLongPress}
@@ -439,15 +464,18 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
           </label>
 
           <div className="popover-row">
-            <span>HP Pen Barrel Button</span>
+            <span>HP Pen Side Button</span>
             <button
               type="button"
               className="chrome-btn"
               style={{ height: 24, padding: "0 8px", border: "1px solid var(--chrome-border)" }}
-              onClick={() => onChangeBarrelAction(barrelAction === "erase" ? "pan" : "erase")}
+              onClick={() => onChangeBarrelAction(barrelAction === "pan" ? "erase" : "pan")}
             >
-              {barrelAction === "erase" ? "Erase" : "Pan"}
+              {barrelAction === "pan" ? "Pan" : "Erase"}
             </button>
+          </div>
+          <div style={{ fontSize: 10.5, color: "var(--chrome-muted)", lineHeight: 1.35 }}>
+            Tail / Eraser button always erases. Hold Space, middle-click, or use Pan (G) to scroll anywhere.
           </div>
         </div>
       )}

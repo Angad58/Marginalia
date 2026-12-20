@@ -771,7 +771,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
-    // 2. PEN POINTERS -> First-class ink or barrel/tail eraser
+    // 2. PEN POINTERS -> Hand/Pan tool, Tail/Eraser button, Side/Barrel Pan button, or Ink
     if (e.pointerType === "pen") {
       onPenDetected();
       lastPenTimeRef.current = now;
@@ -782,8 +782,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
       const tailEraser = (e.buttons & 32) !== 0;
       const barrelPressed = (e.buttons & 2) !== 0;
+      const middlePenPressed = (e.buttons & 4) !== 0 || e.button === 1;
+
+      if (activeTool === "hand" || spacePressed || middlePenPressed || (barrelPressed && barrelAction === "pan")) {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
+        setIsPanning(true);
+        if (barrelPressed || middlePenPressed) {
+          onStatusHint("HP Pen Pan active");
+        }
+        return;
+      }
 
       if (tailEraser || (barrelPressed && barrelAction === "erase") || activeTool === "eraser") {
+        e.preventDefault();
         el.setPointerCapture(e.pointerId);
         eraserRef.current = {
           pointerId: e.pointerId,
@@ -795,18 +808,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         onStatusHint(tailEraser || barrelPressed ? "HP Pen Eraser active" : "Eraser active");
         return;
       }
-
-      if (barrelPressed && barrelAction === "pan") {
-        el.setPointerCapture(e.pointerId);
-        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
-        setIsPanning(true);
-        return;
-      }
     }
 
-    // 3. MOUSE PAN / ERASER / NATIVE TEXT SELECTION (clicking an existing highlight in Select surfaces "Add a note")
+    // 3. MOUSE PAN / ERASER / NATIVE TEXT SELECTION (middle-button ALWAYS pans even in Select mode!)
     if (e.pointerType === "mouse") {
       if (e.button === 1 || spacePressed || activeTool === "hand") {
+        e.preventDefault();
         el.setPointerCapture(e.pointerId);
         panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
         setIsPanning(true);
@@ -1206,6 +1213,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     if (panDragRef.current?.pointerId === e.pointerId) {
       panDragRef.current = null;
       setIsPanning(false);
+      onStatusHint(null);
     }
 
     if (eraserRef.current?.pointerId === e.pointerId) {
@@ -1499,6 +1507,66 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     };
   }, [camera.scale, camera.x, camera.y, framesById, recentNoteTarget]);
 
+  // Forward wheel & middle-button pan cleanly even when hovering/selecting inside a WebSnapshot iframe
+  const handleIframeWheel = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      deltaX: number,
+      deltaY: number,
+      ctrlKey: boolean,
+      shiftKey: boolean,
+    ) => {
+      const el = viewportRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cam = cameraRef.current;
+      if (ctrlKey) {
+        const zoomFactor = Math.exp(-deltaY * 0.0022);
+        onCameraChange(
+          zoomCameraAtScreenPoint(cam, cam.scale * zoomFactor, clientX - rect.left, clientY - rect.top),
+        );
+      } else {
+        const dx = shiftKey ? -deltaY : -deltaX;
+        const dy = shiftKey ? 0 : -deltaY;
+        onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
+      }
+    },
+    [onCameraChange],
+  );
+
+  const handleIframeMiddlePanStart = useCallback((clientX: number, clientY: number) => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    let lastX = clientX - rect.left;
+    let lastY = clientY - rect.top;
+    panDragRef.current = { pointerId: -999, lastX, lastY };
+    setIsPanning(true);
+
+    const onWinMove = (ev: MouseEvent) => {
+      const r = el.getBoundingClientRect();
+      const sx = ev.clientX - r.left;
+      const sy = ev.clientY - r.top;
+      const dx = sx - lastX;
+      const dy = sy - lastY;
+      lastX = sx;
+      lastY = sy;
+      const cam = cameraRef.current;
+      onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
+    };
+
+    const onWinUp = () => {
+      panDragRef.current = null;
+      setIsPanning(false);
+      window.removeEventListener("mousemove", onWinMove);
+      window.removeEventListener("mouseup", onWinUp);
+    };
+
+    window.addEventListener("mousemove", onWinMove);
+    window.addEventListener("mouseup", onWinUp);
+  }, [onCameraChange]);
+
   return (
     <div
       ref={viewportRef}
@@ -1509,6 +1577,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointer}
       onPointerCancel={finishPointer}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Screen-space positioned PageFrames — crisp native text & PDF rendering at 250%–500% zoom */}
@@ -1573,6 +1647,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   selectable={isSelectMode}
                   onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
                   onWordSpansExtracted={handlePdfWordsExtracted}
+                  onIframeWheel={handleIframeWheel}
+                  onIframeMiddlePanStart={handleIframeMiddlePanStart}
                 />
               ) : (
                 <div

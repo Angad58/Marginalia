@@ -229,7 +229,22 @@ export function App() {
 
   const [freehandHighlighter, setFreehandHighlighter] = useState<boolean>(false);
   const [freehandPen, setFreehandPen] = useState<boolean>(false);
-  const [barrelAction, setBarrelAction] = useState<"erase" | "pan">("erase");
+  const [barrelAction, setBarrelAction] = useState<"erase" | "pan">(() => {
+    try {
+      const saved = localStorage.getItem("marginalia.barrelAction.v1");
+      return saved === "erase" ? "erase" : "pan";
+    } catch {
+      return "pan";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.barrelAction.v1", barrelAction);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [barrelAction]);
   const [penDetected, setPenDetected] = useState<boolean>(false);
   const [statusHint, setStatusHint] = useState<string | null>(null);
 
@@ -1558,6 +1573,30 @@ export function App() {
     });
   }, [flushCurrentDocumentNow, refreshLibraryList]);
 
+  // Auto-fit reading width smoothly when a laptop/tablet flips between landscape and portrait
+  const lastOrientationRef = useRef<boolean>(window.innerWidth < window.innerHeight);
+  useEffect(() => {
+    const onResize = () => {
+      const isPortrait = window.innerWidth < window.innerHeight;
+      if (isPortrait === lastOrientationRef.current) return;
+      lastOrientationRef.current = isPortrait;
+      if (activeView !== "reader" || framesRef.current.length === 0) return;
+
+      const cam = cameraRef.current;
+      const centerWorld = screenToWorld(window.innerWidth / 2, window.innerHeight * 0.35, cam);
+      const next = computeReadingWidthCamera(
+        framesRef.current,
+        window.innerWidth,
+        window.innerHeight,
+        isPortrait ? 0.08 : 0.24,
+        Math.max(0, centerWorld.y),
+      );
+      setCamera(next);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [activeView]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1644,6 +1683,9 @@ export function App() {
           break;
         case "v":
           setActiveTool("select");
+          break;
+        case "g":
+          setActiveTool("hand");
           break;
         case "l":
           setDrawerOpen((v) => !v);

@@ -11,6 +11,8 @@ interface WebSnapshotViewProps {
   onMeasuredHeight: (pageId: string, height: number) => void;
   onWordSpansExtracted: (pageId: string, spans: TextWordSpan[]) => void;
   onIframeRef?: (pageId: string, iframe: HTMLIFrameElement | null) => void;
+  onIframeWheel?: (clientX: number, clientY: number, deltaX: number, deltaY: number, ctrlKey: boolean, shiftKey: boolean) => void;
+  onIframeMiddlePanStart?: (clientX: number, clientY: number) => void;
 }
 
 /**
@@ -29,9 +31,79 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   onMeasuredHeight,
   onWordSpansExtracted,
   onIframeRef,
+  onIframeWheel,
+  onIframeMiddlePanStart,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const loadedRef = useRef(false);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const onWheelRef = useRef(onIframeWheel);
+  const onMiddlePanRef = useRef(onIframeMiddlePanStart);
+  onWheelRef.current = onIframeWheel;
+  onMiddlePanRef.current = onIframeMiddlePanStart;
+
+  useEffect(() => {
+    return () => {
+      cleanupListenersRef.current?.();
+      cleanupListenersRef.current = null;
+    };
+  }, []);
+
+  const attachIframeInteractionBridges = useCallback(() => {
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+    const iframe = iframeRef.current;
+    const win = iframe?.contentWindow;
+    if (!iframe || !win) return;
+
+    const toParentCoords = (e: { clientX: number; clientY: number }) => {
+      const box = iframe.getBoundingClientRect();
+      // Iframe may sit inside a zoomed wrapper; compute scale ratio accurately
+      const scaleX = iframe.offsetWidth > 0 ? box.width / iframe.offsetWidth : 1;
+      const scaleY = iframe.offsetHeight > 0 ? box.height / iframe.offsetHeight : 1;
+      return {
+        clientX: box.left + e.clientX * scaleX,
+        clientY: box.top + e.clientY * scaleY,
+      };
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!onWheelRef.current) return;
+      e.preventDefault();
+      const pt = toParentCoords(e);
+      onWheelRef.current(pt.clientX, pt.clientY, e.deltaX, e.deltaY, e.ctrlKey || e.metaKey, e.shiftKey);
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        const pt = toParentCoords(e);
+        onMiddlePanRef.current?.(pt.clientX, pt.clientY);
+      }
+    };
+
+    const handleAuxClick = (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    win.addEventListener("wheel", handleWheel, { passive: false });
+    win.addEventListener("mousedown", handleMouseDown, { capture: true });
+    win.addEventListener("auxclick", handleAuxClick, { capture: true });
+
+    cleanupListenersRef.current = () => {
+      try {
+        win.removeEventListener("wheel", handleWheel);
+        win.removeEventListener("mousedown", handleMouseDown, { capture: true });
+        win.removeEventListener("auxclick", handleAuxClick, { capture: true });
+      } catch {
+        // Iframe may already be detached
+      }
+    };
+  }, []);
 
   const measureAndExtract = useCallback(() => {
     const iframe = iframeRef.current;
@@ -80,6 +152,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
 
   const handleLoad = () => {
     loadedRef.current = true;
+    attachIframeInteractionBridges();
     measureAndExtract();
     const doc = iframeRef.current?.contentDocument;
     if (doc?.fonts?.ready) {
