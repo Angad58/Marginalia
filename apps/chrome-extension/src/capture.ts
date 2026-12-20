@@ -154,7 +154,7 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
   let bestEl: HTMLElement = body;
   let bestScore = -1;
   const proseCountByEl = new Map<HTMLElement, number>();
-  const scoredList: Array<{ el: HTMLElement; score: number; prose: number }> = [];
+  const scoredList: Array<{ el: HTMLElement; score: number; prose: number; width: number }> = [];
 
   for (const el of candidates) {
     const rect = el.getBoundingClientRect();
@@ -229,28 +229,37 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
       focalBonus *
       tagBonus;
 
-    scoredList.push({ el, score, prose: visibleProseChars });
+    scoredList.push({ el, score, prose: visibleProseChars, width: rect.width });
     if (score > bestScore) {
       bestScore = score;
       bestEl = el;
     }
   }
 
-  // Tightest-section refinement: if an inner candidate inside `bestEl` already holds >= 65%
-  // of `bestEl`'s prose (meaning the outer wrapper just adds nav/outline/extra sections), drill in!
+  // Tightest-section refinement: drill down past outer full-width/flex shells (even unnamed sidebar shells!)
+  // into the narrowest inner container that still holds >= 80% of the article's prose (or >= 65% when escaping nav chrome).
   let refined = bestEl;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 8; pass++) {
     const parentProse = proseCountByEl.get(refined) ?? 0;
     if (parentProse <= 0) break;
+    const parentWidth = refined.getBoundingClientRect().width;
+    const parentHasNav = Boolean(refined.querySelector(NAV_CHROME_SELECTOR));
+    const minRatio = parentHasNav ? 0.65 : 0.82;
+
     const tighter = scoredList
       .filter(
         (c) =>
           c.el !== refined &&
           refined.contains(c.el) &&
-          c.prose >= parentProse * 0.65 &&
-          !c.el.querySelector(NAV_CHROME_SELECTOR),
+          c.prose >= parentProse * minRatio &&
+          !c.el.querySelector(NAV_CHROME_SELECTOR) &&
+          (c.width < parentWidth - 20 || parentHasNav),
       )
-      .sort((a, b) => b.score - a.score)[0];
+      .sort((a, b) => {
+        // Strongly prefer the narrowest reading column holding the full article prose
+        if (Math.abs(a.width - b.width) > 30) return a.width - b.width;
+        return b.score - a.score;
+      })[0];
     if (!tighter) break;
     refined = tighter.el;
   }
@@ -547,6 +556,34 @@ function markLiveVisibilityAndScrollTraps(
     // Mark floating fixed overlays (e.g., audio players, chat widgets) that overlap reading text
     if (style.position === "fixed") {
       mark(el, "data-mg-fixed");
+    }
+
+    // Mark inner layout wrappers inside the article that carry huge desktop left/right gutters (> 72px)
+    // so Exact Visual Snapshot eliminates empty left sidebar offsets while keeping blockquote/list indents intact.
+    if (
+      el !== liveRoot &&
+      (el.tagName === "DIV" ||
+        el.tagName === "SECTION" ||
+        el.tagName === "MAIN" ||
+        el.tagName === "ARTICLE" ||
+        el.tagName === "HEADER")
+    ) {
+      const ml = parseFloat(style.marginLeft) || 0;
+      const mr = parseFloat(style.marginRight) || 0;
+      const pl = parseFloat(style.paddingLeft) || 0;
+      const pr = parseFloat(style.paddingRight) || 0;
+      const rect = el.getBoundingClientRect();
+      const isWideGridOrFlexShell =
+        (style.display === "grid" || style.display === "flex") &&
+        rect.width > 820 &&
+        rect.height > 180 &&
+        Boolean(el.querySelector("p, h1, h2"));
+      if (ml > 72 || mr > 72 || pl > 72 || pr > 72) {
+        mark(el, "data-mg-reset-gutter");
+      }
+      if (isWideGridOrFlexShell) {
+        mark(el, "data-mg-reset-shell");
+      }
     }
 
     // Mark inner scroll traps (e.g., height: 100vh; overflow-y: auto) so Exact Snapshot expands fully!
@@ -880,74 +917,130 @@ async function buildCleanPaperHtml(
 }
 
 /**
- * Measures the true horizontal reading column strictly from leaf prose & media elements
- * inside `activeRoot` (ignoring full-width layout wrappers like `<main>` / `<article>`
- * and ignoring sidebars), so Exact Visual Snapshot crops tightly with crisp book margins!
+ * Measures the natural reading-column width from leaf prose & media elements inside `activeRoot`
+ * using an outlier-resistant percentile so Exact Visual Snapshot ALWAYS gets crisp book-page
+ * proportions (typically 620px–780px) with zero sidebar/gutter bloat.
  */
-function measureExactContentColumn(
+function measureIsolatedArticleWidth(
   activeRoot: HTMLElement,
   doc: Document,
   win: Window,
   realViewportWidth: number,
-): { cropShiftX: number; frozenWidth: number } {
-  const leafSelector =
-    "h1, h2, h3, h4, h5, h6, p, pre, blockquote, table, details, summary, img, figure, li";
-  const textTags = new Set(["H1", "H2", "H3", "H4", "H5", "H6", "P", "LI", "BLOCKQUOTE", "SUMMARY"]);
+): { frozenWidth: number; padX: number } {
+  const proseWidths: number[] = [];
+  const mediaWidths: number[] = [];
 
-  const allBounds: Array<{ left: number; right: number; width: number }> = [];
-  for (const el of Array.from(activeRoot.querySelectorAll(leafSelector))) {
+  for (const el of Array.from(activeRoot.querySelectorAll("p, blockquote, li, h1, h2, h3"))) {
     if (!isLiveElementVisible(el, win)) continue;
     if (el.closest(NAV_CHROME_SELECTOR) || el.closest(FLOATING_POPOVER_SELECTOR)) continue;
-    let r = el.getBoundingClientRect();
-    if (r.width < 12 || r.height < 8) continue;
+    let w = el.getBoundingClientRect().width;
+    if (w < 160) continue;
 
-    // If a centered heading/paragraph spans > 860px (full-width box), tighten to its actual text range!
-    if (textTags.has(el.tagName) && r.width > 860 && typeof doc.createRange === "function") {
+    if (w > 840 && typeof doc.createRange === "function") {
       try {
         const range = doc.createRange();
         range.selectNodeContents(el);
         const rr = range.getBoundingClientRect();
-        if (rr.width >= 24 && rr.width < r.width) {
-          r = rr;
-        }
+        if (rr.width >= 160 && rr.width < w) w = rr.width;
       } catch {
         // Ignore in headless environments
       }
     }
-
-    const left = Math.max(0, r.left);
-    const right = Math.min(realViewportWidth, r.right);
-    const width = right - left;
-    if (width >= 12) {
-      allBounds.push({ left, right, width });
+    if (w < realViewportWidth * 0.88) {
+      proseWidths.push(w);
     }
   }
 
-  // Prefer normal reading-column elements over stray full-bleed viewport-spanning wrappers
-  const columnBounds = allBounds.filter((b) => b.width < realViewportWidth * 0.86);
-  const effectiveBounds = columnBounds.length >= 2 ? columnBounds : allBounds;
-
-  if (effectiveBounds.length === 0) {
-    return { cropShiftX: 0, frozenWidth: Math.min(1360, realViewportWidth) };
+  for (const el of Array.from(activeRoot.querySelectorAll("table, pre, img, figure"))) {
+    if (!isLiveElementVisible(el, win)) continue;
+    if (el.closest(NAV_CHROME_SELECTOR) || el.closest(FLOATING_POPOVER_SELECTOR)) continue;
+    const w = el.getBoundingClientRect().width;
+    if (w >= 260 && w < realViewportWidth * 0.88) {
+      mediaWidths.push(w);
+    }
   }
 
-  let minContentLeft = realViewportWidth;
-  let maxContentRight = 0;
-  for (const b of effectiveBounds) {
-    if (b.left < minContentLeft) minContentLeft = b.left;
-    if (b.right > maxContentRight) maxContentRight = b.right;
+  proseWidths.sort((a, b) => a - b);
+  mediaWidths.sort((a, b) => a - b);
+
+  let targetCol = 640;
+  if (proseWidths.length > 0) {
+    // 75th percentile of prose lines avoids narrow captions AND outlier full-bleed banners
+    const idx = Math.min(proseWidths.length - 1, Math.floor(proseWidths.length * 0.75));
+    targetCol = proseWidths[idx]!;
+  } else {
+    const rootW = activeRoot.getBoundingClientRect().width;
+    if (rootW >= 360 && rootW <= 860) targetCol = rootW;
   }
 
-  const contentSpan = maxContentRight - minContentLeft;
-  const padX = 34;
-  if (contentSpan >= 260 && realViewportWidth - contentSpan > 60) {
-    const cropShiftX = Math.max(0, Math.floor(minContentLeft - padX));
-    const rightEdge = Math.min(realViewportWidth, Math.ceil(maxContentRight + padX));
-    const frozenWidth = Math.max(560, Math.min(1360, rightEdge - cropShiftX));
-    return { cropShiftX, frozenWidth };
+  // Clamp prose column tightly to comfortable editorial range (540px..740px),
+  // expanding up to 840px only if a real data table/code block needs slightly more room.
+  let colWidth = Math.max(540, Math.min(740, Math.round(targetCol)));
+  if (mediaWidths.length > 0) {
+    const widestMedia = mediaWidths[mediaWidths.length - 1]!;
+    if (widestMedia > colWidth) {
+      colWidth = Math.min(840, Math.round(widestMedia));
+    }
   }
 
-  return { cropShiftX: 0, frozenWidth: Math.min(1360, realViewportWidth) };
+  const padX = 36;
+  return { frozenWidth: colWidth + padX * 2, padX };
+}
+
+/**
+ * Wraps the cloned active article in lightweight empty ancestor shells from `<body>` down to
+ * `activeRoot.parentElement` (preserving tag names, IDs, classes, and `data-*` attributes so
+ * 100% of original site CSS descendant selectors keep matching!) while dropping ALL sidebars,
+ * navigation rails, and sibling chrome completely.
+ */
+function wrapWithAncestorCssShells(
+  doc: Document,
+  liveActiveRoot: HTMLElement,
+  clonedArticle: HTMLElement,
+): HTMLElement {
+  clonedArticle.setAttribute("data-mg-article-root", "1");
+
+  // Strip any inline layout positioning on the root itself
+  clonedArticle.style.removeProperty("width");
+  clonedArticle.style.removeProperty("min-width");
+  clonedArticle.style.removeProperty("max-width");
+  clonedArticle.style.removeProperty("margin");
+  clonedArticle.style.removeProperty("margin-left");
+  clonedArticle.style.removeProperty("margin-right");
+  clonedArticle.style.removeProperty("padding");
+  clonedArticle.style.removeProperty("padding-left");
+  clonedArticle.style.removeProperty("padding-right");
+  clonedArticle.style.removeProperty("transform");
+
+  if (liveActiveRoot === doc.body) {
+    return clonedArticle;
+  }
+
+  const ancestors: HTMLElement[] = [];
+  let curr = liveActiveRoot.parentElement;
+  while (curr && curr !== doc.body && curr !== doc.documentElement) {
+    ancestors.push(curr);
+    curr = curr.parentElement;
+  }
+
+  let wrapped: HTMLElement = clonedArticle;
+  for (const anc of ancestors) {
+    const shell = doc.createElement(anc.tagName.toLowerCase());
+    if (anc.id) shell.id = anc.id;
+    if (anc.className && typeof anc.className === "string") {
+      shell.className = anc.className;
+    }
+    for (const attr of Array.from(anc.attributes)) {
+      if (attr.name.startsWith("data-") && !attr.name.startsWith("data-mg-")) {
+        shell.setAttribute(attr.name, attr.value);
+      }
+    }
+    shell.setAttribute("data-mg-shell", "1");
+    shell.appendChild(wrapped);
+    wrapped = shell;
+  }
+
+  return wrapped;
 }
 
 async function buildExactVisualHtml(
@@ -964,71 +1057,162 @@ async function buildExactVisualHtml(
 
   // 1. Expand ALL safe in-article dropdowns strictly inside `activeRoot` & await React flush FIRST!
   const disclosures = await expandLiveDisclosures(activeRoot, win, options.expandDropdowns);
-  let clonedBody: HTMLElement;
+  let clonedArticle: HTMLElement;
   let visibilityMeta: { cleanup: () => void } | null = null;
-  let cropShiftX = 0;
-  let frozenWidth = Math.min(1360, realViewportWidth);
+  let frozenWidth = 712;
+  let padX = 36;
   try {
-    // 2. Measure true leaf reading column bounds AFTER expansion so nothing is clipped and gutters are trimmed tightly
-    const measured = measureExactContentColumn(activeRoot, doc, win, realViewportWidth);
-    cropShiftX = measured.cropShiftX;
+    // 2. Measure true prose column width strictly from leaf prose inside `activeRoot`
+    const measured = measureIsolatedArticleWidth(activeRoot, doc, win, realViewportWidth);
     frozenWidth = measured.frozenWidth;
+    padX = measured.padX;
 
-    // 3. Stamp hidden nodes & scroll traps AFTER expanded dropdowns are mounted and visible
+    // 3. Stamp hidden nodes, large gutter wrappers & scroll traps strictly inside `activeRoot`
     visibilityMeta = markLiveVisibilityAndScrollTraps(
-      doc.body,
+      activeRoot,
       win,
       disclosures.allowedExpandedPanels,
     );
-    clonedBody = doc.body.cloneNode(true) as HTMLElement;
-    inlineLoadedImages(clonedBody, doc.body, doc);
+    clonedArticle = activeRoot.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(clonedArticle, activeRoot, doc);
   } finally {
     visibilityMeta?.cleanup();
     disclosures.restore();
   }
 
-  // Unlock 100vh inner scroll traps, expand dropdowns, remove floating fixed overlays & popovers
-  applyCloneCleanup(clonedBody, true);
-  for (const pop of Array.from(clonedBody.querySelectorAll(FLOATING_POPOVER_SELECTOR))) {
+  // Unlock inner scroll traps, expand dropdowns, remove floating fixed overlays, nav chrome & popovers
+  applyCloneCleanup(clonedArticle, true);
+  for (const pop of Array.from(
+    clonedArticle.querySelectorAll(`${NAV_CHROME_SELECTOR}, ${FLOATING_POPOVER_SELECTOR}`),
+  )) {
     pop.remove();
   }
-  if (options.stripClutter) applyClutterStrip(clonedBody);
-  stripScriptsAndUnsafeAttrs(clonedBody);
+  for (const gutter of Array.from(clonedArticle.querySelectorAll<HTMLElement>("[data-mg-reset-gutter]"))) {
+    gutter.style.removeProperty("width");
+    gutter.style.removeProperty("min-width");
+    gutter.style.removeProperty("max-width");
+    gutter.style.removeProperty("margin-left");
+    gutter.style.removeProperty("margin-right");
+    gutter.style.removeProperty("padding-left");
+    gutter.style.removeProperty("padding-right");
+  }
+  if (options.stripClutter) applyClutterStrip(clonedArticle);
+  stripScriptsAndUnsafeAttrs(clonedArticle);
 
-  for (const a of Array.from(clonedBody.querySelectorAll("a[href]"))) {
+  for (const a of Array.from(clonedArticle.querySelectorAll("a[href]"))) {
     const href = a.getAttribute("href");
     if (href) a.setAttribute("href", absolutizeUrl(href, baseHref));
   }
 
+  const wrappedRoot = wrapWithAncestorCssShells(doc, activeRoot, clonedArticle);
+
   const { inlineCss, externalLinks } = collectStylesheetText(doc);
+  const rootComputed = win.getComputedStyle(activeRoot);
   const bodyComputed = win.getComputedStyle(doc.body);
   const htmlComputed = win.getComputedStyle(doc.documentElement);
+
+  const pickBg = (...vals: Array<string | undefined>): string => {
+    for (const v of vals) {
+      if (v && v !== "rgba(0, 0, 0, 0)" && v !== "transparent") return v;
+    }
+    return "#ffffff";
+  };
+  const pageBg = pickBg(
+    rootComputed.backgroundColor,
+    bodyComputed.backgroundColor,
+    htmlComputed.backgroundColor,
+  );
+  const pageColor = rootComputed.color || bodyComputed.color || "#1f2328";
+  const pageFont = rootComputed.fontFamily || bodyComputed.fontFamily;
 
   const linkTags = externalLinks
     .map((href) => `<link rel="stylesheet" href="${href.replace(/"/g, "&quot;")}" />`)
     .join("\n");
 
   const freezeOverrides = `
+    *, *::before, *::after {
+      box-sizing: border-box !important;
+      scroll-behavior: auto !important;
+    }
     html {
       width: ${frozenWidth}px !important;
+      min-width: ${frozenWidth}px !important;
+      max-width: ${frozenWidth}px !important;
+      margin: 0 !important;
+      padding: 0 !important;
       overflow-x: hidden !important;
       overflow-y: visible !important;
       height: auto !important;
-      background-color: ${bodyComputed.backgroundColor && bodyComputed.backgroundColor !== "rgba(0, 0, 0, 0)" ? bodyComputed.backgroundColor : htmlComputed.backgroundColor || "#ffffff"};
+      background-color: ${pageBg} !important;
     }
     body {
-      width: ${realViewportWidth}px !important;
-      min-width: ${realViewportWidth}px !important;
-      margin-left: ${cropShiftX > 0 ? `-${cropShiftX}px` : "0"} !important;
-      margin-top: 0 !important;
+      width: ${frozenWidth}px !important;
+      min-width: ${frozenWidth}px !important;
+      max-width: ${frozenWidth}px !important;
+      margin: 0 !important;
+      padding: 0 !important;
       height: auto !important;
       min-height: auto !important;
       max-height: none !important;
       overflow: visible !important;
-      background-color: ${bodyComputed.backgroundColor && bodyComputed.backgroundColor !== "rgba(0, 0, 0, 0)" ? bodyComputed.backgroundColor : htmlComputed.backgroundColor || "#ffffff"};
-      color: ${bodyComputed.color || "#1f2328"};
-      font-family: ${bodyComputed.fontFamily};
+      background-color: ${pageBg} !important;
+      color: ${pageColor};
+      font-family: ${pageFont};
       user-select: text !important;
+    }
+    [data-mg-shell="1"] {
+      position: static !important;
+      display: block !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      left: auto !important;
+      right: auto !important;
+      top: auto !important;
+      transform: none !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      background: transparent !important;
+    }
+    [data-mg-article-root="1"] {
+      position: static !important;
+      display: block !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: ${frozenWidth}px !important;
+      margin: 0 auto !important;
+      padding: 36px ${padX}px 56px !important;
+      left: auto !important;
+      right: auto !important;
+      transform: none !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+    }
+    [data-mg-reset-gutter="1"] {
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      padding-left: 0 !important;
+      padding-right: 0 !important;
+      width: auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      left: auto !important;
+      right: auto !important;
+    }
+    [data-mg-reset-shell="1"] {
+      display: block !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      padding-left: 0 !important;
+      padding-right: 0 !important;
     }
     [data-mg-unlock-scroll] {
       height: auto !important;
@@ -1037,17 +1221,22 @@ async function buildExactVisualHtml(
       overflow: visible !important;
       overflow-y: visible !important;
     }
-    * {
-      scroll-behavior: auto !important;
+    [data-mg-article-root="1"] img,
+    [data-mg-article-root="1"] video,
+    [data-mg-article-root="1"] table {
+      max-width: 100% !important;
     }
   `;
 
-  const bodyClass = clonedBody.className
-    ? ` class="${clonedBody.className.replace(/"/g, "&quot;")}"`
+  const bodyClass = doc.body?.className
+    ? ` class="${doc.body.className.replace(/"/g, "&quot;")}"`
     : "";
   const htmlClass = doc.documentElement?.className
     ? ` class="${doc.documentElement.className.replace(/"/g, "&quot;")}"`
     : "";
+
+  const bodyInnerHtml =
+    activeRoot === doc.body ? wrappedRoot.innerHTML : wrappedRoot.outerHTML;
 
   const html = `<!doctype html>
 <html${htmlClass}>
@@ -1059,7 +1248,7 @@ ${linkTags}
 <style>${inlineCss}</style>
 <style>${freezeOverrides}</style>
 </head>
-<body${bodyClass}>${clonedBody.innerHTML}</body>
+<body${bodyClass}>${bodyInnerHtml}</body>
 </html>`;
 
   return { title, html, frozenWidth };

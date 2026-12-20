@@ -85,10 +85,17 @@ describe("Chrome Extension SPA Capture Engine", () => {
     expect(payload.html).not.toContain("1.3 RSI and intelligence explosion");
   });
 
-  it("Exact Visual Snapshot trims empty outer viewport gutters tightly around leaf prose (ignoring full-width <main> wrappers) and unlocks inner scroll", async () => {
-    // Stretch <main> to full 1920px viewport width (just like Tailwind/React SPAs!) while prose stays 700px centered
+  it("Exact Visual Snapshot isolates the active article without sidebar/left-gutter white walls and locks tight book-page width", async () => {
+    // Reproduce Lens Academy 2-column layout: fixed 320px sidebar + full-width <main> with huge left margin/padding
+    const sidebar = document.getElementById("sidebar")!;
+    sidebar.style.position = "fixed";
     const main = document.getElementById("active-lesson")!;
-    mockRect(main, { left: 0, top: 40, width: 1920, height: 960 });
+    main.style.marginLeft = "320px";
+    main.style.paddingLeft = "280px";
+    mockRect(main, { left: 320, top: 40, width: 1600, height: 960 });
+    for (const child of Array.from(main.querySelectorAll("*"))) {
+      mockRect(child, { left: 600, top: 100, width: 640, height: 40 });
+    }
 
     const payload = await captureCurrentPage({
       captureMode: "exact",
@@ -96,11 +103,16 @@ describe("Chrome Extension SPA Capture Engine", () => {
       expandDropdowns: true,
     });
 
-    // Leaf prose occupies x=460..1160 (700px wide) -> tightly cropped to ~768px (+34px each side), NOT 1920px!
-    expect(payload.frozenWidth).toBeGreaterThanOrEqual(720);
-    expect(payload.frozenWidth).toBeLessThan(840);
+    // Prose width is 640px -> frozenWidth = 640 + 72 = 712px (NEVER 1360px or 1920px!)
+    expect(payload.frozenWidth).toBeGreaterThanOrEqual(680);
+    expect(payload.frozenWidth).toBeLessThanOrEqual(760);
     expect(payload.title).toBe("Perspectives and disagreements");
+    // Ancestor CSS shell kept for selector fidelity, but sidebar & hidden SPA tab completely excluded!
     expect(payload.html).toContain('id="app-shell"');
+    expect(payload.html).toContain('data-mg-shell="1"');
+    expect(payload.html).toContain('data-mg-article-root="1"');
+    expect(payload.html).not.toContain("1.3 RSI and intelligence explosion");
+    expect(payload.html).not.toContain("4.1 Expectation of slower AI progress");
     expect(payload.html).toContain('data-mg-unlock-scroll="1"');
     expect(payload.html).toContain("Future of Life Institute letter");
   });
