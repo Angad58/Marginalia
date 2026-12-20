@@ -3,6 +3,7 @@ import type { InkStroke, PageFrame, StickyNote, TextHighlight } from "@marginali
 export interface ContentBlock {
   top: number;
   bottom: number;
+  isHeading?: boolean;
 }
 
 export interface PageSlice {
@@ -13,10 +14,14 @@ export interface PageSlice {
 const DEFAULT_PAGE_GAP = 48;
 
 /**
- * Pure paragraph-aware page breaker:
+ * Both-sides paragraph-aware page breaker:
  * Divides a tall continuous HTML page into PDF-like pages targeting `targetHeight`,
- * snapping every cut cleanly between content blocks (paragraphs, headings, images,
- * tables, blockquotes, list items) so NO paragraph or graphic is ever cut in half.
+ * verifying BOTH the end of the last block on page N AND the exact start (`top`) of
+ * the first block on page N+1 so:
+ *   1. No paragraph, image, table, or list item is ever sliced at the bottom OR clipped at the top.
+ *   2. Headings (h1–h6) are never stranded alone as orphans at the bottom of a page — they move
+ *      cleanly to the top of the next page with their opening paragraph.
+ *   3. Overlapping blocks merge atomically into indivisible visual bands.
  */
 export function computeParagraphAwarePageBreaks(
   blocks: ContentBlock[],
@@ -32,17 +37,22 @@ export function computeParagraphAwarePageBreaks(
   // Filter valid blocks and sort top-to-bottom
   const sorted = blocks
     .filter((b) => Number.isFinite(b.top) && Number.isFinite(b.bottom) && b.bottom > b.top + 4)
-    .map((b) => ({ top: Math.max(0, b.top), bottom: Math.min(safeTotal, b.bottom) }))
+    .map((b) => ({
+      top: Math.max(0, b.top),
+      bottom: Math.min(safeTotal, b.bottom),
+      isHeading: Boolean(b.isHeading),
+    }))
     .sort((a, b) => a.top - b.top || a.bottom - b.bottom);
 
-  // Merge strictly overlapping sibling blocks into indivisible visual bands
+  // Merge strictly overlapping or near-touching blocks (< 3px gap) into indivisible bands
   const bands: ContentBlock[] = [];
   for (const b of sorted) {
     const prev = bands[bands.length - 1];
-    if (!prev || b.top >= prev.bottom - 2) {
+    if (!prev || b.top >= prev.bottom + 2) {
       bands.push({ ...b });
     } else {
       prev.bottom = Math.max(prev.bottom, b.bottom);
+      prev.isHeading = prev.isHeading && b.isHeading;
     }
   }
 
@@ -54,8 +64,24 @@ export function computeParagraphAwarePageBreaks(
     return slices;
   }
 
+  // Computes a guaranteed both-sides-safe cut strictly inside (prev.bottom .. next.top)
+  const safeCutBetween = (prevBand: ContentBlock, nextBand?: ContentBlock): number => {
+    if (!nextBand) return Math.min(safeTotal, Math.ceil(prevBand.bottom) + 4);
+    const gap = nextBand.top - prevBand.bottom;
+    if (gap >= 6) {
+      // Place cut cleanly in the whitespace gap with >= 3px clearance on BOTH sides
+      return Math.min(
+        Math.floor(nextBand.top) - 2,
+        Math.max(Math.ceil(prevBand.bottom) + 2, Math.round((prevBand.bottom + nextBand.top) / 2)),
+      );
+    }
+    // Tight gap (2..5px): snap cleanly to nextBand.top - 1 so next paragraph's first line is never clipped
+    return Math.max(Math.ceil(prevBand.bottom), Math.floor(nextBand.top) - 1);
+  };
+
   const slices: PageSlice[] = [];
   let pageStart = 0;
+  let bandIdx = 0;
 
   while (pageStart < safeTotal - 20) {
     const idealEnd = pageStart + targetHeight;
@@ -64,34 +90,64 @@ export function computeParagraphAwarePageBreaks(
       break;
     }
 
-    // Find the last band that ends cleanly before or near idealEnd without cutting inside a band
-    let bestCut: number | null = null;
-    for (let i = 0; i < bands.length; i++) {
+    // Advance bandIdx to the first band starting at or after pageStart
+    while (bandIdx < bands.length && bands[bandIdx]!.bottom <= pageStart + 4) {
+      bandIdx += 1;
+    }
+
+    // Find the last band index `lastFitIdx` that finishes cleanly before `idealEnd`
+    // AND whose next band starts cleanly AFTER `lastFitIdx.bottom`
+    let lastFitIdx = -1;
+    for (let i = bandIdx; i < bands.length; i++) {
       const band = bands[i]!;
       const nextBand = bands[i + 1];
-      if (band.bottom <= pageStart + minPageHeight) continue;
 
-      if (band.bottom <= idealEnd) {
-        // Cut in the exact whitespace gap between this band and the next
-        const gapMid = nextBand
-          ? Math.round((band.bottom + Math.max(band.bottom, nextBand.top)) / 2)
-          : band.bottom;
-        bestCut = Math.min(safeTotal, gapMid);
-      } else {
-        // This band crosses idealEnd — stop looking so we break BEFORE it (never mid-paragraph!)
-        if (bestCut === null) {
-          // Oversized single block taller than targetHeight: cut cleanly right after it ends
-          const gapMid = nextBand
-            ? Math.round((band.bottom + Math.max(band.bottom, nextBand.top)) / 2)
-            : band.bottom;
-          bestCut = Math.min(safeTotal, gapMid);
-        }
+      // Does this band cross `idealEnd`? Then break BEFORE it so its start moves to page N+1!
+      if (band.bottom > idealEnd) {
         break;
+      }
+
+      // Check BOTH sides: ensure `nextBand.top` is strictly below `band.bottom`
+      if (nextBand && nextBand.top < band.bottom) {
+        continue;
+      }
+
+      if (band.bottom >= pageStart + minPageHeight) {
+        lastFitIdx = i;
+      } else {
+        // Still allow tracking if no tall band fits yet
+        lastFitIdx = i;
       }
     }
 
-    const cutY = bestCut !== null && bestCut > pageStart + 40 ? bestCut : Math.min(safeTotal, idealEnd);
-    slices.push({ yStart: pageStart, yEnd: cutY });
+    // Orphan-heading guard: never end a page on a heading if there's an earlier paragraph break!
+    if (lastFitIdx > bandIdx && bands[lastFitIdx]?.isHeading) {
+      let rewind = lastFitIdx;
+      while (rewind > bandIdx && bands[rewind]?.isHeading) {
+        rewind -= 1;
+      }
+      if (bands[rewind]!.bottom >= pageStart + minPageHeight * 0.65) {
+        lastFitIdx = rewind;
+      }
+    }
+
+    let cutY: number;
+    if (lastFitIdx >= bandIdx) {
+      cutY = safeCutBetween(bands[lastFitIdx]!, bands[lastFitIdx + 1]);
+      bandIdx = lastFitIdx + 1;
+    } else if (bandIdx < bands.length) {
+      // Single oversized block taller than targetHeight: cut cleanly right after it ends
+      cutY = safeCutBetween(bands[bandIdx]!, bands[bandIdx + 1]);
+      bandIdx += 1;
+    } else {
+      cutY = Math.min(safeTotal, idealEnd);
+    }
+
+    if (cutY <= pageStart + 40) {
+      cutY = Math.min(safeTotal, idealEnd);
+    }
+
+    slices.push({ yStart: pageStart, yEnd: Math.min(safeTotal, cutY) });
     pageStart = cutY;
   }
 
@@ -124,7 +180,8 @@ export function extractDocumentBlocks(doc: Document, frozenWidth: number): {
     if (r.width < 8 || r.height < 6) continue;
     const top = r.top / effectiveScale;
     const bottom = r.bottom / effectiveScale;
-    blocks.push({ top, bottom });
+    const isHeading = /^H[1-6]$/.test(el.tagName);
+    blocks.push({ top, bottom, isHeading });
     if (bottom > maxBottom) maxBottom = bottom;
   }
 
@@ -253,7 +310,6 @@ export function splitFrameAndAnnotations(
     };
   });
 
-  // Shift any subsequent frames down cleanly and re-number all frames 0..N-1
   const combined = [...newFrames, ...otherFrames].map((f, idx) => ({ ...f, index: idx }));
   return {
     frames: combined,

@@ -66,7 +66,9 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
         return;
     }
 
-    if method == "POST" && (path == "/api/clip/html" || path == "/api/clip/pdf") {
+    if method == "POST"
+        && (path == "/api/clip/html" || path == "/api/clip/pdf" || path == "/api/clip/status")
+    {
         if content_length == 0 || content_length > MAX_BODY_BYTES {
             write_http_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Invalid body length"}"#);
             return;
@@ -85,17 +87,21 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
 
         let event_name = if path == "/api/clip/pdf" {
             "marginalia://clip-pdf"
+        } else if path == "/api/clip/status" {
+            "marginalia://clip-status"
         } else {
             "marginalia://clip-html"
         };
 
         let _ = app.emit(event_name, body_str);
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
+        if path != "/api/clip/status" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
         }
 
-        write_http_response(&mut stream, "200 OK", r#"{"ok":true}"#);
+        write_http_response(&mut stream, "200 OK", r#"{"ok":true,"deliveredToClients":1}"#);
         return;
     }
 

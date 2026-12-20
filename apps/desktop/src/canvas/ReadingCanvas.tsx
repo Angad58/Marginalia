@@ -202,10 +202,47 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [isScrollingFast, setIsScrollingFast] = useState(false);
+  const [draggingFrameTilt, setDraggingFrameTilt] = useState<{ frameId: string; deg: number } | null>(null);
+  const lastCamPosRef = useRef<{ x: number; y: number; t: number }>({
+    x: camera.x,
+    y: camera.y,
+    t: performance.now(),
+  });
+  const scrollSettleTimerRef = useRef<number | null>(null);
   const [viewportSize, setViewportSize] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight,
   }));
+
+  // Scroll-settle gate: pauses heavy iframe mounts while scrolling fast across many pages,
+  // then hands off cleanly once the user lands on a page (~140ms settle)
+  useEffect(() => {
+    const now = performance.now();
+    const prev = lastCamPosRef.current;
+    const dt = Math.max(8, now - prev.t);
+    const speed = Math.hypot(camera.x - prev.x, camera.y - prev.y) / dt;
+    lastCamPosRef.current = { x: camera.x, y: camera.y, t: now };
+
+    if (speed > 0.65) {
+      setIsScrollingFast(true);
+      if (scrollSettleTimerRef.current !== null) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+      }
+      scrollSettleTimerRef.current = window.setTimeout(() => {
+        scrollSettleTimerRef.current = null;
+        setIsScrollingFast(false);
+      }, 140);
+    }
+  }, [camera.x, camera.y]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSettleTimerRef.current !== null) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+      }
+    };
+  }, []);
 
   // Reliable "Add a note" pill target — works for text-matched highlights, underlines, AND freehand marks!
   const [recentNoteTarget, setRecentNoteTarget] = useState<{
@@ -428,6 +465,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     startWorldY: number;
     origX: number;
     origY: number;
+    lastClientX: number;
   } | null>(null);
 
   const framesById = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
@@ -1438,6 +1476,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       startWorldY: world.y,
       origX: frame.x,
       origY: frame.y,
+      lastClientX: e.clientX,
     };
   };
 
@@ -1447,6 +1486,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     e.stopPropagation();
     const rect = viewportRef.current?.getBoundingClientRect();
     if (!rect) return;
+    const vx = e.clientX - drag.lastClientX;
+    drag.lastClientX = e.clientX;
+    const tiltDeg = Math.max(-2.8, Math.min(2.8, vx * 0.14));
+    setDraggingFrameTilt({ frameId: drag.frameId, deg: tiltDeg });
     const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, cameraRef.current);
     onMoveFrame(
       drag.frameId,
@@ -1459,6 +1502,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     if (frameDragRef.current?.pointerId === e.pointerId) {
       e.stopPropagation();
       frameDragRef.current = null;
+      setDraggingFrameTilt(null);
     }
   };
 
@@ -1490,8 +1534,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const bottom = (frame.y + frame.height) * camera.scale + camera.y;
     const left = frame.x * camera.scale + camera.x;
     const right = (frame.x + frame.width) * camera.scale + camera.x;
-    const padY = viewportSize.h * 1.1;
-    const padX = viewportSize.w * 0.5;
+    const padY = viewportSize.h * 0.45;
+    const padX = viewportSize.w * 0.35;
     return (
       bottom >= -padY &&
       top <= viewportSize.h + padY &&
@@ -1499,6 +1543,25 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       left <= viewportSize.w + padX
     );
   };
+
+  // Identify the single page currently in focus so Skeleton Handoff animates ONLY on the active page
+  const focusedFrameId = useMemo(() => {
+    if (frames.length === 0) return null;
+    const viewMidY = viewportSize.h * 0.48;
+    let bestId = frames[0]!.id;
+    let bestDist = Infinity;
+    for (const f of frames) {
+      const top = f.y * camera.scale + camera.y;
+      const bottom = (f.y + f.height) * camera.scale + camera.y;
+      const clampedY = Math.max(top, Math.min(bottom, viewMidY));
+      const d = Math.abs(clampedY - viewMidY);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = f.id;
+      }
+    }
+    return bestId;
+  }, [camera.scale, camera.y, frames, viewportSize.h]);
 
   // Selection boxes & floating Delete / Add-a-note bar in Select Mode (V)
   const selectionOverlay = useMemo(() => {
@@ -1658,6 +1721,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           const screenHeight = frame.height * camera.scale;
           const visible = isFrameVisible(frame);
 
+          const isFocused = frame.id === focusedFrameId;
+          const tiltDeg = draggingFrameTilt?.frameId === frame.id ? draggingFrameTilt.deg : 0;
+
           return (
             <div
               key={frame.id}
@@ -1671,6 +1737,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 top: screenTop,
                 width: screenWidth,
                 height: screenHeight,
+                transform: tiltDeg !== 0 ? `rotate(${tiltDeg.toFixed(2)}deg)` : undefined,
               }}
             >
               {boardMode === "freeform" && (
@@ -1735,6 +1802,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
+                  isVisible={visible}
+                  isFocused={isFocused}
+                  isScrollingFast={isScrollingFast}
                   onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
                   onWordSpansExtracted={handlePdfWordsExtracted}
                   onIframeRef={(pid, node) => {
@@ -1768,6 +1838,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
+                  isVisible={visible}
+                  isFocused={isFocused}
+                  isScrollingFast={isScrollingFast}
                   onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
                   onWordSpansExtracted={handlePdfWordsExtracted}
                   onIframeRef={(pid, node) => {

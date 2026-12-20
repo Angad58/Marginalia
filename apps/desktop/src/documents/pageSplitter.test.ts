@@ -16,11 +16,28 @@ describe("Paragraph-aware page splitter", () => {
 
     const slices = computeParagraphAwarePageBreaks(blocks, 2060, 1040, 520);
     expect(slices.length).toBeGreaterThanOrEqual(2);
-    // Cut between page 1 and page 2 MUST fall in the gap [920, 940], never inside [940, 1210]!
-    expect(slices[0]!.yEnd).toBeGreaterThanOrEqual(920);
-    expect(slices[0]!.yEnd).toBeLessThanOrEqual(940);
+    // Cut between page 1 and page 2 MUST fall strictly inside the gap (920..940), never clipping either paragraph!
+    expect(slices[0]!.yEnd).toBeGreaterThanOrEqual(922);
+    expect(slices[0]!.yEnd).toBeLessThanOrEqual(938);
     expect(slices[1]!.yStart).toBe(slices[0]!.yEnd);
     expect(slices[slices.length - 1]!.yEnd).toBe(2060);
+  });
+
+  it("never strands an orphan heading at the bottom of a page — pushes it to the start of the next page", () => {
+    const blocks = [
+      { top: 40, bottom: 420 },
+      { top: 440, bottom: 880 },
+      // Heading right before targetHeight (1040) whose paragraph starts on Page 2
+      { top: 910, bottom: 960, isHeading: true },
+      { top: 980, bottom: 1320 },
+      { top: 1340, bottom: 1800 },
+    ];
+
+    const slices = computeParagraphAwarePageBreaks(blocks, 1860, 1040, 520);
+    expect(slices.length).toBeGreaterThanOrEqual(2);
+    // Cut MUST occur BEFORE the heading (between 880 and 910), keeping heading + paragraph together on Page 2!
+    expect(slices[0]!.yEnd).toBeGreaterThanOrEqual(880);
+    expect(slices[0]!.yEnd).toBeLessThanOrEqual(910);
   });
 
   it("re-parents strokes, highlights, and sticky anchors onto their new numbered pages without shifting coordinates", () => {

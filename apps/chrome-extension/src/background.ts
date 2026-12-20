@@ -30,6 +30,30 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+async function postClipStatus(
+  bridge: string,
+  phase: "extracting" | "sending" | "complete" | "error",
+  title: string,
+): Promise<void> {
+  try {
+    await fetch(`${bridge}/api/clip/status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phase, title, at: Date.now() }),
+    });
+  } catch {
+    // Non-fatal status telemetry
+  }
+}
+
+function notifyTabOverlay(tabId: number, label: string, state: "working" | "done" | "error") {
+  try {
+    void chrome.tabs.sendMessage(tabId, { type: "MARGINALIA_OVERLAY_STATUS", label, state });
+  } catch {
+    // Ignore if content script not ready
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "CHECK_BRIDGE") {
     findActiveBridge().then((base) => sendResponse({ connected: Boolean(base), base }));
@@ -89,6 +113,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       // Live DOM webpage capture (inherits Chrome logins, cookies, ad blocker, and custom fonts)
       try {
+        await postClipStatus(bridge, "extracting", tab.title || "Active Tab");
+
         await chrome.scripting.executeScript({
           target: { tabId: tab.id },
           files: ["content.js"],
@@ -102,9 +128,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
 
         if (!captured?.ok || !captured.payload) {
+          await postClipStatus(bridge, "error", tab.title || "Capture failed");
           sendResponse({ ok: false, error: captured?.error || "Failed capturing page content." });
           return;
         }
+
+        await postClipStatus(bridge, "sending", captured.payload.title || tab.title || "Article");
 
         const enrichedPayload = {
           ...captured.payload,
@@ -119,9 +148,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!postRes.ok) {
           throw new Error(`Marginalia bridge returned HTTP ${postRes.status}`);
         }
+        const ack = (await postRes.json().catch(() => ({ ok: true }))) as {
+          ok?: boolean;
+          deliveredToClients?: number;
+        };
+        if (ack.ok === false || ack.deliveredToClients === 0) {
+          notifyTabOverlay(tab.id, "Marginalia tab not open — open app first", "error");
+          sendResponse({
+            ok: false,
+            error: "Bridge reached, but no open Marginalia window received the clip. Open Marginalia and retry.",
+          });
+          return;
+        }
 
-        sendResponse({ ok: true, kind: "web", title: captured.payload.title });
+        await postClipStatus(bridge, "complete", enrichedPayload.title);
+        notifyTabOverlay(tab.id, `Sent “${enrichedPayload.title}” ✓`, "done");
+        sendResponse({ ok: true, kind: "web", title: enrichedPayload.title });
       } catch (err) {
+        await postClipStatus(bridge, "error", tab.title || "Error");
+        notifyTabOverlay(tab.id, "Failed sending to Marginalia", "error");
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : "Failed sending clip to Marginalia",

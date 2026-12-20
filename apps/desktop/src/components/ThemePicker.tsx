@@ -53,6 +53,10 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
       {open && (
         <div className="theme-menu" role="menu" aria-label="Reading themes">
           <div className="theme-mode-segment" role="group" aria-label="Light or Dark mode">
+            <span
+              className={`theme-seg-glider ${appearance === "dark" ? "theme-seg-glider--dark" : ""}`}
+              aria-hidden="true"
+            />
             <button
               type="button"
               className={`theme-seg-btn ${appearance === "light" ? "theme-seg-btn--active" : ""}`}

@@ -43,11 +43,13 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
   onDeleteSticky,
 }) => {
   const [sketchIds, setSketchIds] = useState<Set<string>>(() => new Set());
+  const [dragTilt, setDragTilt] = useState<{ id: string; deg: number } | null>(null);
   const dragRef = useRef<{
     id: string;
     pointerId: number;
     startClientX: number;
     startClientY: number;
+    lastClientX: number;
     origWorldX: number;
     origWorldY: number;
     moved: boolean;
@@ -124,6 +126,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
       pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
+      lastClientX: e.clientX,
       origWorldX: worldPos.x,
       origWorldY: worldPos.y,
       moved: false,
@@ -134,6 +137,10 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
     const drag = dragRef.current;
     if (!drag || drag.id !== sticky.id || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
+
+    const vx = e.clientX - drag.lastClientX;
+    drag.lastClientX = e.clientX;
+    setDragTilt({ id: sticky.id, deg: Math.max(-3.6, Math.min(3.6, vx * 0.22)) });
 
     const dxScreen = e.clientX - drag.startClientX;
     const dyScreen = e.clientY - drag.startClientY;
@@ -176,6 +183,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
     e.stopPropagation();
     const didMove = drag.moved;
     dragRef.current = null;
+    setDragTilt(null);
     if (wasFolded && !didMove) {
       onUpdateSticky(sticky.id, { folded: false, updatedAt: new Date().toISOString() });
     }
@@ -325,6 +333,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
 
           const sketchMode = sketchIds.has(sticky.id);
           const isLinking = linkingStickyId === sticky.id;
+          const tiltDeg = dragTilt?.id === sticky.id ? dragTilt.deg : 0;
 
           return (
             <div
@@ -335,6 +344,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                 top: screenTop,
                 width: sticky.width * camera.scale,
                 height: sticky.height * camera.scale,
+                transform: tiltDeg !== 0 ? `rotate(${tiltDeg.toFixed(2)}deg)` : undefined,
               }}
               onPointerDown={(e) => e.stopPropagation()}
             >

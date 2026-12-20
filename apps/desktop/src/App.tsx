@@ -258,6 +258,11 @@ export function App() {
   const [dismissNoteSignal, setDismissNoteSignal] = useState<number>(0);
   const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
   const [addMenuOpen, setAddMenuOpen] = useState<boolean>(false);
+  const [isOpeningPdf, setIsOpeningPdf] = useState<boolean>(false);
+  const [handoffState, setHandoffState] = useState<{ label: string; detail: string } | null>(null);
+  const [holdingClear, setHoldingClear] = useState<boolean>(false);
+  const clearHoldTimerRef = useRef<number | null>(null);
+  const clearHoldFiredRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -850,6 +855,8 @@ export function App() {
       }
 
       try {
+        setIsOpeningPdf(true);
+        setHandoffState({ label: `Opening ${file.name}`, detail: "Preparing high-DPI pages…" });
         setStatusHint(`Saving current note & opening ${file.name}…`);
         if (activeView === "reader") {
           await flushCurrentDocumentNow();
@@ -932,6 +939,9 @@ export function App() {
         console.error("Failed opening PDF:", err);
         setStatusHint("Could not open PDF — file may be encrypted or invalid");
         window.setTimeout(() => setStatusHint(null), 3200);
+      } finally {
+        setIsOpeningPdf(false);
+        setHandoffState(null);
       }
     },
     [activeView, flushCurrentDocumentNow, upsertBundleInLibraryList],
@@ -1024,6 +1034,7 @@ export function App() {
         setLastOpenedDocId(docId);
         setHasActiveSession(true);
         setActiveView("reader");
+        setHandoffState(null);
         if (payload.autoPaginate) {
           pendingAutoPaginateRef.current = true;
           window.setTimeout(() => {
@@ -1031,7 +1042,7 @@ export function App() {
               pendingAutoPaginateRef.current = false;
               splitPagesRef.current();
             }
-          }, 950);
+          }, 820);
         }
         setStatusHint(`Saved previous note & opened “${nextMeta.title}”`);
         window.setTimeout(() => setStatusHint(null), 2800);
@@ -1126,9 +1137,27 @@ export function App() {
     [flushCurrentDocumentNow, upsertBundleInLibraryList],
   );
 
-  // Listen for live Chrome Extension clips (Tauri bridge OR Vite dev bridge)
+  // Listen for live Chrome Extension clips & two-way clip status handshake (Tauri bridge OR Vite dev bridge)
   useEffect(() => {
-    return subscribeToIncomingClips(handleIncomingHtmlClip, handleIncomingPdfClip);
+    return subscribeToIncomingClips(
+      handleIncomingHtmlClip,
+      handleIncomingPdfClip,
+      (status) => {
+        if (status.phase === "extracting") {
+          setHandoffState({
+            label: status.title || "Active Chrome Tab",
+            detail: "Focusing active section in Chrome…",
+          });
+        } else if (status.phase === "sending") {
+          setHandoffState({
+            label: status.title || "Active Chrome Tab",
+            detail: "Receiving snapshot & preparing paper…",
+          });
+        } else {
+          setHandoffState(null);
+        }
+      },
+    );
   }, [handleIncomingHtmlClip, handleIncomingPdfClip]);
 
   // Export currently open document (or any library document by ID) as PDF
@@ -1656,40 +1685,54 @@ export function App() {
       return;
     }
 
-    const { blocks, totalHeight } = extractDocumentBlocks(doc, targetFrame.extraFrozenWidth ?? targetFrame.width);
-    const slices = computeParagraphAwarePageBreaks(blocks, totalHeight, 1020, 480);
-    if (slices.length <= 1) {
-      setStatusHint("This article already fits on a single page");
-      window.setTimeout(() => setStatusHint(null), 2200);
-      return;
-    }
+    setHandoffState({
+      label: "Dividing into clean pages",
+      detail: "Checking paragraph & heading boundaries…",
+    });
 
-    const otherFrames = curFrames.filter((f) => f.id !== targetFrame.id);
-    const res = splitFrameAndAnnotations(
-      targetFrame,
-      otherFrames,
-      slices,
-      historyPresentRef.current.strokes,
-      historyPresentRef.current.highlights,
-      historyPresentRef.current.stickies,
-    );
+    window.requestAnimationFrame(() => {
+      try {
+        const { blocks, totalHeight } = extractDocumentBlocks(
+          doc,
+          targetFrame.extraFrozenWidth ?? targetFrame.width,
+        );
+        const slices = computeParagraphAwarePageBreaks(blocks, totalHeight, 1020, 480);
+        if (slices.length <= 1) {
+          setStatusHint("This article already fits on a single page");
+          window.setTimeout(() => setStatusHint(null), 2200);
+          return;
+        }
 
-    setFrames(res.frames);
-    setDocMeta((prev) => ({
-      ...prev,
-      pageCount: res.frames.length,
-      updatedAt: new Date().toISOString(),
-    }));
-    setHistory((prev) =>
-      pushHistory(prev, {
-        strokes: res.strokes,
-        highlights: res.highlights,
-        stickies: res.stickies,
-      }),
-    );
-    setDismissNoteSignal((n) => n + 1);
-    setStatusHint(`Divided cleanly into ${slices.length} pages (no cut paragraphs)`);
-    window.setTimeout(() => setStatusHint(null), 2600);
+        const otherFrames = curFrames.filter((f) => f.id !== targetFrame.id);
+        const res = splitFrameAndAnnotations(
+          targetFrame,
+          otherFrames,
+          slices,
+          historyPresentRef.current.strokes,
+          historyPresentRef.current.highlights,
+          historyPresentRef.current.stickies,
+        );
+
+        setFrames(res.frames);
+        setDocMeta((prev) => ({
+          ...prev,
+          pageCount: res.frames.length,
+          updatedAt: new Date().toISOString(),
+        }));
+        setHistory((prev) =>
+          pushHistory(prev, {
+            strokes: res.strokes,
+            highlights: res.highlights,
+            stickies: res.stickies,
+          }),
+        );
+        setDismissNoteSignal((n) => n + 1);
+        setStatusHint(`Divided cleanly into ${slices.length} pages (no cut paragraphs)`);
+        window.setTimeout(() => setStatusHint(null), 2600);
+      } finally {
+        window.setTimeout(() => setHandoffState(null), 160);
+      }
+    });
   }, []);
   splitPagesRef.current = handleSplitContinuousIntoPages;
 
@@ -1995,12 +2038,13 @@ export function App() {
 
             <button
               type="button"
-              className="chrome-btn"
+              className={`chrome-btn ${isOpeningPdf ? "chrome-btn--progress" : ""}`}
               title="Open a PDF file (Ctrl+O) — or drag & drop any PDF onto the desk"
+              disabled={isOpeningPdf}
               onClick={() => fileInputRef.current?.click()}
             >
               <FileUp size={14} />
-              <span>Open PDF</span>
+              <span>{isOpeningPdf ? "Opening…" : "Open PDF"}</span>
             </button>
 
             <span className="doc-title-divider" />
@@ -2374,10 +2418,51 @@ export function App() {
 
             <button
               type="button"
-              className="chrome-btn"
-              title="Clear all annotations on this document (undoable)"
+              className={`chrome-btn hold-ring-btn ${holdingClear ? "hold-ring-btn--active" : ""}`}
+              title="Hold to clear all annotations on this document (undoable with Ctrl+Z)"
               disabled={totalAnnotations === 0}
-              onClick={handleClearCanvas}
+              onPointerDown={(e) => {
+                if (totalAnnotations === 0 || (e.pointerType === "mouse" && e.button !== 0)) return;
+                clearHoldFiredRef.current = false;
+                setHoldingClear(true);
+                if (clearHoldTimerRef.current !== null) window.clearTimeout(clearHoldTimerRef.current);
+                clearHoldTimerRef.current = window.setTimeout(() => {
+                  clearHoldFiredRef.current = true;
+                  setHoldingClear(false);
+                  handleClearCanvas();
+                  setStatusHint("Cleared annotations (Ctrl+Z to undo)");
+                  window.setTimeout(() => setStatusHint(null), 2200);
+                }, 520);
+              }}
+              onPointerUp={() => {
+                if (clearHoldTimerRef.current !== null) {
+                  window.clearTimeout(clearHoldTimerRef.current);
+                  clearHoldTimerRef.current = null;
+                }
+                setHoldingClear(false);
+              }}
+              onPointerLeave={() => {
+                if (clearHoldTimerRef.current !== null) {
+                  window.clearTimeout(clearHoldTimerRef.current);
+                  clearHoldTimerRef.current = null;
+                }
+                setHoldingClear(false);
+              }}
+              onPointerCancel={() => {
+                if (clearHoldTimerRef.current !== null) {
+                  window.clearTimeout(clearHoldTimerRef.current);
+                  clearHoldTimerRef.current = null;
+                }
+                setHoldingClear(false);
+              }}
+              onClick={() => {
+                if (clearHoldFiredRef.current) {
+                  clearHoldFiredRef.current = false;
+                  return;
+                }
+                setStatusHint("Hold the trash icon briefly to clear all annotations");
+                window.setTimeout(() => setStatusHint(null), 1800);
+              }}
             >
               <Trash2 size={14} />
             </button>
@@ -2504,6 +2589,27 @@ export function App() {
         onBeforeBackup={flushCurrentDocumentNow}
         onRestoreComplete={handleRestoreComplete}
       />
+
+      {/* Skeleton Handoff Overlay during active Chrome Clip import, PDF open, or Split Pages */}
+      {handoffState && (
+        <div className="clip-handoff-overlay" role="status" aria-live="polite">
+          <div className="clip-handoff-card">
+            <div className="clip-handoff-header">
+              <span className="clip-handoff-dot" />
+              <div>
+                <strong>{handoffState.label}</strong>
+                <span>{handoffState.detail}</span>
+              </div>
+            </div>
+            <div className="clip-handoff-skeleton" aria-hidden="true">
+              <div className="skeleton-line skeleton-line--title" />
+              <div className="skeleton-line" style={{ width: "92%" }} />
+              <div className="skeleton-line" style={{ width: "84%" }} />
+              <div className="skeleton-line" style={{ width: "70%" }} />
+            </div>
+          </div>
+        </div>
+      )}
 
       {statusHint && (
         <div className="status-toast" role="status">

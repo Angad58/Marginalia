@@ -27,6 +27,12 @@ export interface IncomingPdfClip {
   pdfBase64: string;
 }
 
+export interface ClipStatusEvent {
+  phase: "extracting" | "sending" | "complete" | "error";
+  title: string;
+  at?: number;
+}
+
 const DEVICE_ID_KEY = "marginalia.deviceId.v1";
 const LIBRARY_DIR_KEY = "marginalia.libraryDir.v1";
 const LAST_DOC_KEY = "marginalia.lastDocId.v1";
@@ -326,10 +332,12 @@ export function base64ToUint8Array(base64: string): Uint8Array {
 export function subscribeToIncomingClips(
   onHtmlClip: (payload: ClipPayload) => void,
   onPdfClip: (payload: IncomingPdfClip) => void,
+  onClipStatus?: (status: ClipStatusEvent) => void,
 ): () => void {
   if (isTauriRuntime()) {
     let unlistenHtml: (() => void) | null = null;
     let unlistenPdf: (() => void) | null = null;
+    let unlistenStatus: (() => void) | null = null;
     let disposed = false;
 
     import("@tauri-apps/api/event")
@@ -349,6 +357,13 @@ export function subscribeToIncomingClips(
             // Ignore malformed clip
           }
         });
+        unlistenStatus = await listen<string>("marginalia://clip-status", (ev) => {
+          try {
+            onClipStatus?.(JSON.parse(ev.payload) as ClipStatusEvent);
+          } catch {
+            // Ignore malformed status
+          }
+        });
       })
       .catch(() => {
         // Ignore if event plugin unavailable
@@ -358,6 +373,7 @@ export function subscribeToIncomingClips(
       disposed = true;
       unlistenHtml?.();
       unlistenPdf?.();
+      unlistenStatus?.();
     };
   }
 
@@ -379,6 +395,15 @@ export function subscribeToIncomingClips(
       onPdfClip(payload);
     } catch {
       // Ignore malformed payload
+    }
+  });
+
+  es.addEventListener("clip-status", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent<string>).data) as ClipStatusEvent;
+      onClipStatus?.(payload);
+    } catch {
+      // Ignore malformed status
     }
   });
 

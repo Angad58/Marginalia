@@ -25,10 +25,10 @@ const CONSERVATIVE_CLUTTER_SELECTORS = [
 ];
 
 const NAV_CHROME_SELECTOR =
-  "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar']";
+  "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar'], [role='tree'], [role='tablist'], [class*='sidebar' i], [class*='curriculum' i], [class*='course-nav' i], [class*='outline' i], [data-mg-overlay]";
 
 const FLOATING_POPOVER_SELECTOR =
-  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*='popover' i], [class*='tooltip' i]";
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*='popover' i], [class*='tooltip' i], [data-mg-overlay]";
 
 function absolutizeUrl(raw: string, baseHref: string): string {
   try {
@@ -93,7 +93,28 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
   if (!body) return doc.documentElement;
 
   const vw = Math.max(win.innerWidth || 1200, doc.documentElement.clientWidth || 1200);
+  const vh = Math.max(win.innerHeight || 900, doc.documentElement.clientHeight || 900);
   const candidates = new Set<HTMLElement>();
+
+  // Viewport reading focal points: identify what the user is literally looking at right now!
+  const focalEls = new Set<Element>();
+  if (typeof doc.elementFromPoint === "function") {
+    const focalPoints: ReadonlyArray<readonly [number, number]> = [
+      [vw * 0.56, vh * 0.42],
+      [vw * 0.5, vh * 0.32],
+      [vw * 0.62, vh * 0.55],
+    ];
+    for (const [fx, fy] of focalPoints) {
+      try {
+        const hit = doc.elementFromPoint(fx, fy);
+        if (hit && !hit.closest(NAV_CHROME_SELECTOR)) {
+          focalEls.add(hit);
+        }
+      } catch {
+        // Ignore in headless/happy-dom environments
+      }
+    }
+  }
 
   // Gather semantic and structural content containers
   const selectors = [
@@ -132,6 +153,8 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
 
   let bestEl: HTMLElement = body;
   let bestScore = -1;
+  const proseCountByEl = new Map<HTMLElement, number>();
+  const scoredList: Array<{ el: HTMLElement; score: number; prose: number }> = [];
 
   for (const el of candidates) {
     const rect = el.getBoundingClientRect();
@@ -167,6 +190,7 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
     }
 
     if (visibleProseChars < 120) continue;
+    proseCountByEl.set(el, visibleProseChars);
 
     // Link density penalty: navigation sidebars & course outlines have high link ratio
     const linkDensity = visibleLinkChars / Math.max(1, visibleProseChars);
@@ -176,15 +200,24 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
     const centerX = rect.left + rect.width / 2;
     const centeredBonus = centerX > vw * 0.28 && centerX < vw * 0.88 ? 1.2 : 0.85;
 
-    // Prefer tighter focused reading container over whole-page wrappers that also include sidebars
-    const containsNav = el.querySelector(NAV_CHROME_SELECTOR) ? 0.55 : 1.0;
-    const widthFocusBonus = rect.width <= vw * 0.82 ? 1.18 : 0.9;
+    // Strongly penalize outer whole-site shells that contain sidebars/nav chrome
+    const containsNav = el.querySelector(NAV_CHROME_SELECTOR) ? 0.42 : 1.0;
+    const widthFocusBonus = rect.width <= vw * 0.82 ? 1.22 : 0.85;
 
     // Bonus if the element is currently visible in the user's viewport
-    const inViewport = rect.bottom > 40 && rect.top < (win.innerHeight || 900) ? 1.25 : 0.7;
+    const inViewport = rect.bottom > 40 && rect.top < vh ? 1.25 : 0.7;
+
+    // Focal-point bonus: prefer the exact reading container under the user's eyes
+    let focalBonus = 1.0;
+    for (const f of focalEls) {
+      if (el.contains(f)) {
+        focalBonus = 1.45;
+        break;
+      }
+    }
 
     // Semantic bonus for <article> / <main>
-    const tagBonus = el.tagName === "ARTICLE" ? 1.25 : el.tagName === "MAIN" ? 1.15 : 1.0;
+    const tagBonus = el.tagName === "ARTICLE" ? 1.3 : el.tagName === "MAIN" ? 1.12 : 1.0;
 
     const score =
       (visibleProseChars + headingBonus) *
@@ -193,15 +226,36 @@ export function findActiveVisibleArticleRoot(doc: Document, win: Window): HTMLEl
       containsNav *
       widthFocusBonus *
       inViewport *
+      focalBonus *
       tagBonus;
 
+    scoredList.push({ el, score, prose: visibleProseChars });
     if (score > bestScore) {
       bestScore = score;
       bestEl = el;
     }
   }
 
-  return bestEl;
+  // Tightest-section refinement: if an inner candidate inside `bestEl` already holds >= 65%
+  // of `bestEl`'s prose (meaning the outer wrapper just adds nav/outline/extra sections), drill in!
+  let refined = bestEl;
+  for (let pass = 0; pass < 4; pass++) {
+    const parentProse = proseCountByEl.get(refined) ?? 0;
+    if (parentProse <= 0) break;
+    const tighter = scoredList
+      .filter(
+        (c) =>
+          c.el !== refined &&
+          refined.contains(c.el) &&
+          c.prose >= parentProse * 0.65 &&
+          !c.el.querySelector(NAV_CHROME_SELECTOR),
+      )
+      .sort((a, b) => b.score - a.score)[0];
+    if (!tighter) break;
+    refined = tighter.el;
+  }
+
+  return refined;
 }
 
 /**
@@ -253,21 +307,26 @@ function markLiveDomMetadata(
       }
     }
 
-    // Check aria-expanded="false" buttons inside visible content
+    // Check aria-expanded="false" buttons strictly INSIDE visible article prose (max 12 so course trees never explode)
+    let autoExpandedCount = 0;
+    const MAX_AUTO_EXPAND = 12;
     for (const trigger of Array.from(
       liveRoot.querySelectorAll<HTMLElement>("[aria-expanded='false']"),
     )) {
+      if (autoExpandedCount >= MAX_AUTO_EXPAND) break;
       if (!isLiveElementVisible(trigger, win)) continue;
       if (trigger.closest(NAV_CHROME_SELECTOR)) continue;
+      if (trigger.getAttribute("aria-haspopup")) continue;
 
       const controlsId = trigger.getAttribute("aria-controls");
       const panel = controlsId ? liveRoot.ownerDocument.getElementById(controlsId) : null;
-      if (panel && liveRoot.contains(panel)) {
+      if (panel && liveRoot.contains(panel) && !panel.closest(NAV_CHROME_SELECTOR)) {
         mark(panel, "data-mg-expand-panel");
         allowedExpandedPanels.add(panel);
         for (const child of Array.from(panel.querySelectorAll("*"))) {
           allowedExpandedPanels.add(child);
         }
+        autoExpandedCount += 1;
       } else {
         // React/SPA accordions that only mount children when clicked:
         // temporarily click to reveal if it looks like an in-article disclosure (not a nav link/form)
@@ -275,11 +334,13 @@ function markLiveDomMetadata(
         const isSafeToggle =
           (trigger.tagName === "BUTTON" || role === "button") &&
           !trigger.closest("form") &&
+          !trigger.closest("header, footer, nav, aside") &&
           trigger.getAttribute("type") !== "submit";
         if (isSafeToggle) {
           try {
             trigger.click();
             expandedTriggerButtons.push(trigger);
+            autoExpandedCount += 1;
           } catch {
             // Safe ignore
           }
@@ -669,15 +730,20 @@ async function buildExactVisualHtml(
     frozenWidth = Math.min(2400, Math.max(740, Math.ceil(contentSpan + padX * 2)));
   }
 
-  const meta = markLiveDomMetadata(doc.body, win, options.expandDropdowns);
+  // Only expand in-article dropdowns strictly inside the active visible reading root!
+  const meta = markLiveDomMetadata(doc.body, win, false);
+  const activeAccordionMeta = options.expandDropdowns
+    ? markLiveDomMetadata(activeRoot, win, true)
+    : null;
   let clonedBody: HTMLElement;
   try {
-    if (meta.expandedTriggerButtons.length > 0) {
-      await new Promise((resolve) => win.setTimeout(resolve, 120));
+    if (activeAccordionMeta && activeAccordionMeta.expandedTriggerButtons.length > 0) {
+      await new Promise((resolve) => win.setTimeout(resolve, 140));
     }
     clonedBody = doc.body.cloneNode(true) as HTMLElement;
     inlineLoadedImages(clonedBody, doc.body, doc);
   } finally {
+    activeAccordionMeta?.cleanup();
     meta.cleanup();
   }
 

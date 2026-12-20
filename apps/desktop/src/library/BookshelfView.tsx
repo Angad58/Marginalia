@@ -113,8 +113,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [holdingDeleteId, setHoldingDeleteId] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const filterGroupRef = useRef<HTMLDivElement | null>(null);
+  const [filterGlide, setFilterGlide] = useState<{ left: number; width: number } | null>(null);
   const deleteHoldTimerRef = useRef<number | null>(null);
   const deleteHoldTriggeredRef = useRef(false);
 
@@ -123,11 +126,21 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       window.clearTimeout(deleteHoldTimerRef.current);
       deleteHoldTimerRef.current = null;
     }
+    setHoldingDeleteId(null);
   };
 
   useEffect(() => {
     return () => clearDeleteHold();
   }, []);
+
+  // Tab Pill Glide for source filter tabs (All / PDFs / Web Articles)
+  useEffect(() => {
+    const group = filterGroupRef.current;
+    if (!group) return;
+    const activeBtn = group.querySelector<HTMLButtonElement>(".bookshelf-chip--active");
+    if (!activeBtn) return;
+    setFilterGlide({ left: activeBtn.offsetLeft, width: activeBtn.offsetWidth });
+  }, [sourceFilter, bundles.length, open]);
 
   useEffect(() => {
     if (!open) {
@@ -224,8 +237,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     e.stopPropagation();
     deleteHoldTriggeredRef.current = false;
     clearDeleteHold();
+    setHoldingDeleteId(docId);
     deleteHoldTimerRef.current = window.setTimeout(() => {
       deleteHoldTriggeredRef.current = true;
+      setHoldingDeleteId(null);
       setConfirmDeleteId(null);
       setConfirmBulkDelete(false);
       setSelectMode(true);
@@ -490,19 +505,34 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           </section>
         )}
 
-        {/* Source & Tag Filters */}
+        {/* Source & Tag Filters (with smooth Tab Pill Glide) */}
         <div className="bookshelf-filters">
-          <div className="bookshelf-filter-group" role="tablist" aria-label="Filter by source">
+          <div
+            ref={filterGroupRef}
+            className="bookshelf-filter-group bookshelf-filter-group--glided"
+            role="tablist"
+            aria-label="Filter by source"
+          >
+            {filterGlide && (
+              <span
+                className="tab-pill-glider"
+                aria-hidden="true"
+                style={{
+                  transform: `translateX(${filterGlide.left}px)`,
+                  width: filterGlide.width,
+                }}
+              />
+            )}
             <button
               type="button"
-              className={`bookshelf-chip ${sourceFilter === "all" ? "bookshelf-chip--active" : ""}`}
+              className={`bookshelf-chip bookshelf-chip--tab ${sourceFilter === "all" ? "bookshelf-chip--active" : ""}`}
               onClick={() => setSourceFilter("all")}
             >
               All ({counts.all})
             </button>
             <button
               type="button"
-              className={`bookshelf-chip ${sourceFilter === "pdf" ? "bookshelf-chip--active" : ""}`}
+              className={`bookshelf-chip bookshelf-chip--tab ${sourceFilter === "pdf" ? "bookshelf-chip--active" : ""}`}
               onClick={() => setSourceFilter("pdf")}
             >
               <FileText size={13} />
@@ -510,7 +540,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </button>
             <button
               type="button"
-              className={`bookshelf-chip ${sourceFilter === "web" ? "bookshelf-chip--active" : ""}`}
+              className={`bookshelf-chip bookshelf-chip--tab ${sourceFilter === "web" ? "bookshelf-chip--active" : ""}`}
               onClick={() => setSourceFilter("web")}
             >
               <Globe size={13} />
@@ -801,8 +831,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                             ) : (
                               <button
                                 type="button"
-                                className="book-icon-btn book-icon-btn--danger"
-                                title="Delete document (hold to select multiple)"
+                                className={`book-icon-btn book-icon-btn--danger hold-ring-btn ${holdingDeleteId === meta.id ? "hold-ring-btn--active" : ""}`}
+                                title="Click to delete · Hold to select multiple"
                                 aria-label={`Delete ${meta.title}`}
                                 onPointerDown={(e) => handleDeletePointerDown(meta.id, e)}
                                 onPointerUp={clearDeleteHold}

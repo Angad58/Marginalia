@@ -100,4 +100,30 @@ describe("Chrome Extension SPA Capture Engine", () => {
     expect(payload.html).toContain('data-mg-unlock-scroll="1"');
     expect(payload.html).toContain("Future of Life Institute letter");
   });
+
+  it("Clean Paper Mode focuses strictly on the open active section and never expands giant course sidebar accordions", async () => {
+    let sidebarClicks = 0;
+    const sidebar = document.getElementById("sidebar")!;
+    sidebar.className = "course-sidebar-outline";
+    for (let i = 0; i < 25; i++) {
+      const btn = document.createElement("button");
+      btn.setAttribute("aria-expanded", "false");
+      btn.textContent = `Module ${i + 1} Overview`;
+      btn.addEventListener("click", () => {
+        sidebarClicks += 1;
+      });
+      mockRect(btn, { left: 12, top: 40 + i * 32, width: 260, height: 28 });
+      sidebar.appendChild(btn);
+    }
+
+    const payload = await captureCurrentPage({
+      captureMode: "clean-paper",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+
+    expect(sidebarClicks).toBe(0);
+    expect(payload.html).toContain("Center for AI Safety");
+    expect(payload.html).not.toContain("Module 20 Overview");
+  });
 });

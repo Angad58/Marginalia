@@ -84,6 +84,21 @@ export function marginaliaClipBridgePlugin(): Plugin {
           return;
         }
 
+        if (req.method === "POST" && url === "/api/clip/status") {
+          try {
+            const raw = await readJsonBody(req, 64 * 1024);
+            const compact = JSON.stringify(JSON.parse(raw));
+            broadcast("clip-status", compact);
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: true, deliveredToClients: clients.size }));
+          } catch {
+            res.statusCode = 400;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: false }));
+          }
+          return;
+        }
+
         if (req.method === "POST" && (url === "/api/clip/html" || url === "/api/clip/pdf")) {
           try {
             const raw = await readJsonBody(req);

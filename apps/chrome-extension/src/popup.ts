@@ -28,8 +28,9 @@ chrome.runtime.sendMessage({ type: "CHECK_BRIDGE" }, (res) => {
 
 clipBtn.addEventListener("click", () => {
   clipBtn.disabled = true;
-  clipBtn.textContent = "Clipping…";
-  setFeedback("");
+  clipBtn.classList.add("clip-btn--loading");
+  clipBtn.textContent = "Capturing active section…";
+  setFeedback("Handshaking with Marginalia…", "neutral");
 
   chrome.runtime.sendMessage(
     {
@@ -41,10 +42,11 @@ clipBtn.addEventListener("click", () => {
     },
     (res) => {
       clipBtn.disabled = false;
+      clipBtn.classList.remove("clip-btn--loading");
       clipBtn.textContent = "Clip to Marginalia";
 
       if (res?.ok) {
-        setFeedback(`Sent “${res.title}” to Marginalia.`, "ok");
+        setFeedback(`Delivered “${res.title}” to Marginalia.`, "ok");
       } else {
         setFeedback(res?.error || "Could not clip this tab.", "error");
       }

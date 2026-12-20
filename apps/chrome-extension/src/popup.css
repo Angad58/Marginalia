@@ -177,3 +177,32 @@ body {
 .feedback-msg--ok {
   color: #215b41;
 }
+
+
+/* Button-to-Progress animation on Clip button */
+.clip-btn--loading {
+  position: relative;
+  overflow: hidden;
+  background: #2e2923;
+  opacity: 1 !important;
+}
+
+.clip-btn--loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(250, 148, 66, 0.35) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: mgPopupSweep 1.1s ease-in-out infinite;
+}
+
+@keyframes mgPopupSweep {
+  to {
+    transform: translateX(100%);
+  }
+}
