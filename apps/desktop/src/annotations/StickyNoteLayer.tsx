@@ -20,7 +20,9 @@ interface StickyNoteLayerProps {
   stickies: StickyNote[];
   highlights: TextHighlight[];
   frames: PageFrame[];
-  camera: CameraState;
+  cameraRef: React.MutableRefObject<CameraState>;
+  /** Debounced zoom scale (updates only after zoom settles) for crisp HiDPI sticky handwriting */
+  renderZoom: number;
   theme: ThemeMode;
   inkColor: string;
   linkingStickyId: string | null;
@@ -31,11 +33,12 @@ interface StickyNoteLayerProps {
 
 const STICKY_COLORS: StickyColor[] = ["butter", "sage", "blush", "sky", "cream"];
 
-export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
+export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
   stickies,
   highlights,
   frames,
-  camera,
+  cameraRef,
+  renderZoom,
   theme,
   inkColor,
   linkingStickyId,
@@ -149,8 +152,9 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
       drag.moved = true;
     }
 
-    const nextWorldX = drag.origWorldX + dxScreen / camera.scale;
-    const nextWorldY = drag.origWorldY + dyScreen / camera.scale;
+    const scale = Math.max(0.1, cameraRef.current.scale);
+    const nextWorldX = drag.origWorldX + dxScreen / scale;
+    const nextWorldY = drag.origWorldY + dyScreen / scale;
     const centerWorldX = nextWorldX + sticky.width / 2;
     const centerWorldY = nextWorldY + sticky.height / 2;
 
@@ -207,13 +211,14 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
     const r = resizeRef.current;
     if (!r || r.id !== sticky.id || r.pointerId !== e.pointerId) return;
     e.stopPropagation();
+    const scale = Math.max(0.1, cameraRef.current.scale);
     const nextW = Math.max(
       176,
-      Math.min(440, r.origW + (e.clientX - r.startClientX) / camera.scale),
+      Math.min(440, r.origW + (e.clientX - r.startClientX) / scale),
     );
     const nextH = Math.max(
       132,
-      Math.min(440, r.origH + (e.clientY - r.startClientY) / camera.scale),
+      Math.min(440, r.origH + (e.clientY - r.startClientY) / scale),
     );
     onUpdateSticky(sticky.id, {
       width: Math.round(nextW),
@@ -231,25 +236,25 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
 
   return (
     <>
-      {/* Live elastic curved connector arrows linking one or multiple lines to any Sticky Note */}
-      <svg className="callout-arrows-svg" aria-hidden="true">
+      {/* World-space elastic curved connector arrows — GPU-transformed with zero per-frame SVG math! */}
+      <svg className="callout-arrows-svg callout-arrows-svg--world" aria-hidden="true">
         {stickies.map((sticky) => {
           const anchors = sticky.anchors ?? [];
           if (anchors.length === 0) return null;
 
           const worldPos = getStickyWorldPos(sticky);
-          const cardScreen: Rect = sticky.folded
+          const cardWorld: Rect = sticky.folded
             ? {
-                x: worldPos.x * camera.scale + camera.x,
-                y: worldPos.y * camera.scale + camera.y,
+                x: worldPos.x,
+                y: worldPos.y,
                 width: 28,
                 height: 28,
               }
             : {
-                x: worldPos.x * camera.scale + camera.x,
-                y: worldPos.y * camera.scale + camera.y,
-                width: sticky.width * camera.scale,
-                height: sticky.height * camera.scale,
+                x: worldPos.x,
+                y: worldPos.y,
+                width: sticky.width,
+                height: sticky.height,
               };
 
           return anchors.map((anchor) => {
@@ -257,14 +262,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
             if (!frame) return null;
 
             const anchorWorld = computeAnchorWorldRect(anchor, frame);
-            const anchorScreen: Rect = {
-              x: anchorWorld.x * camera.scale + camera.x,
-              y: anchorWorld.y * camera.scale + camera.y,
-              width: anchorWorld.width * camera.scale,
-              height: anchorWorld.height * camera.scale,
-            };
-
-            const geo = computeElasticArrowPath(anchorScreen, cardScreen);
+            const geo = computeElasticArrowPath(anchorWorld, cardWorld);
             const [tip, leftWing, rightWing] = geo.arrowHeadPoints;
             const pointsStr = `${tip.x.toFixed(1)},${tip.y.toFixed(1)} ${leftWing.x.toFixed(1)},${leftWing.y.toFixed(1)} ${rightWing.x.toFixed(1)},${rightWing.y.toFixed(1)}`;
             const isLinking = linkingStickyId === sticky.id;
@@ -284,6 +282,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                   fill="none"
                   stroke="var(--accent)"
                   strokeWidth={isLinking ? 2.1 : 1.7}
+                  vectorEffect="non-scaling-stroke"
                   strokeLinecap="round"
                   opacity={opacity}
                 />
@@ -294,13 +293,11 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
         })}
       </svg>
 
-      {/* Unified Tactile Foldable Sticky Notes */}
-      <div className="annotation-overlay-layer annotation-overlay-layer--stickies">
+      {/* Unified Tactile Foldable Sticky Notes in static world coordinates (GPU scaled by parent!) */}
+      <div className="annotation-overlay-layer annotation-overlay-layer--stickies annotation-overlay-layer--world">
         {stickies.map((sticky) => {
           const palette = STICKY_PALETTE[sticky.color] ?? STICKY_PALETTE.butter;
           const worldPos = getStickyWorldPos(sticky);
-          const screenLeft = worldPos.x * camera.scale + camera.x;
-          const screenTop = worldPos.y * camera.scale + camera.y;
           const anchorCount = (sticky.anchors ?? []).length;
           const previewSnippet = sticky.typedText.trim()
             ? sticky.typedText.trim().slice(0, 64)
@@ -315,8 +312,8 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                 type="button"
                 className="sticky-folded-tab"
                 style={{
-                  left: screenLeft,
-                  top: screenTop,
+                  left: worldPos.x,
+                  top: worldPos.y,
                   backgroundColor: palette.header,
                   borderColor: palette.border,
                   color: palette.text,
@@ -342,10 +339,10 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
               key={sticky.id}
               className={`sticky-note-card ${isLinking ? "sticky-note-card--linking" : ""} ${isTilting ? "sticky-note-card--tilting" : ""}`}
               style={{
-                left: screenLeft,
-                top: screenTop,
-                width: sticky.width * camera.scale,
-                height: sticky.height * camera.scale,
+                left: worldPos.x,
+                top: worldPos.y,
+                width: sticky.width,
+                height: sticky.height,
                 transform: tiltDeg !== 0 ? `rotate(${tiltDeg.toFixed(2)}deg)` : undefined,
               }}
               onPointerDown={(e) => e.stopPropagation()}
@@ -355,7 +352,6 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                 style={{
                   width: sticky.width,
                   height: sticky.height,
-                  zoom: camera.scale,
                   backgroundColor: palette.bg,
                   borderColor: isLinking ? "var(--accent)" : palette.border,
                   color: palette.text,
@@ -482,7 +478,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
                   strokes={sticky.inkStrokes}
                   inkColor={inkColor}
                   theme={theme}
-                  zoomScale={camera.scale}
+                  zoomScale={renderZoom}
                   pencilModeActive={sketchMode}
                   onChangeStrokes={(nextStrokes: InkStroke[]) =>
                     onUpdateSticky(sticky.id, {
@@ -521,4 +517,4 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
       </div>
     </>
   );
-};
+});

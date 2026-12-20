@@ -10,21 +10,19 @@ interface PdfPageViewProps {
   baseScale: number;
   frameWidth: number;
   frameHeight: number;
-  zoomScale: number;
   renderZoom: number;
   isVisible: boolean;
   selectable: boolean;
   onWordSpansExtracted: (pageId: string, spans: TextWordSpan[]) => void;
 }
 
-export const PdfPageView: React.FC<PdfPageViewProps> = ({
+export const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdf,
   pageNumber,
   pageId,
   baseScale,
   frameWidth,
   frameHeight,
-  zoomScale,
   renderZoom,
   isVisible,
   selectable,
@@ -120,7 +118,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           style={{
             width: frameWidth,
             height: frameHeight,
-            zoom: zoomScale,
           }}
         >
           {wordSpans.map((w) => (
@@ -144,4 +141,4 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       {!rendered && <div className="pdf-page-placeholder">Rendering page {pageNumber}…</div>}
     </>
   );
-};
+});

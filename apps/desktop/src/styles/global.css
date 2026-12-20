@@ -172,6 +172,8 @@ body,
   overflow: hidden;
   touch-action: none;
   cursor: crosshair;
+  background-image: radial-gradient(circle, var(--desk-dot) 1.15px, transparent 1.15px);
+  background-size: 28px 28px;
 }
 
 .canvas-viewport[data-cursor="grab"] {
@@ -201,7 +203,6 @@ body,
   box-shadow: 0 0 0 1px var(--paper-border), var(--paper-shadow);
   color: var(--paper-text);
   overflow: hidden;
-  transition: box-shadow 0.18s ease;
 }
 
 .paper-frame--freeform {
@@ -331,10 +332,27 @@ body,
 
 .ink-layer--committed {
   z-index: 15;
+  inset: auto;
+  top: -220px;
+  left: -220px;
+  width: calc(100% + 440px);
+  height: calc(100% + 440px);
+  transform-origin: 0 0;
 }
 
 .ink-layer--wet {
   z-index: 16;
+}
+
+.sticky-world-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  z-index: 25;
 }
 
 /* Movable Floating Art-App Tool Pill */
@@ -1057,11 +1075,28 @@ body,
   overflow: visible;
 }
 
+.callout-arrows-svg--world {
+  inset: auto;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+
 .annotation-overlay-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 24;
+}
+
+.annotation-overlay-layer--world {
+  inset: auto;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
 }
 
 .annotation-overlay-layer--stickies {

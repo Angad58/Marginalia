@@ -36,7 +36,7 @@ function hitTestLocalStroke(x: number, y: number, stroke: InkStroke, radius = 10
  * - Supports HP pen barrel/tail stroke erasing right inside the note.
  * - Re-renders crisply on resize via ResizeObserver so strokes never vanish when resizing.
  */
-export const MiniInkPad: React.FC<MiniInkPadProps> = ({
+export const MiniInkPad: React.FC<MiniInkPadProps> = React.memo(({
   strokes,
   onChangeStrokes,
   inkColor,
@@ -51,6 +51,9 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
   strokesRef.current = strokes;
   const zoomScaleRef = useRef(zoomScale);
   zoomScaleRef.current = zoomScale;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const drawRafRef = useRef<number | null>(null);
 
   const [penHovering, setPenHovering] = useState(false);
 
@@ -62,28 +65,33 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
     startTime: number;
   } | null>(null);
 
-  const redraw = (list: InkStroke[]) => {
+  const redraw = (list: InkStroke[], useCache = true) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderLocalInkCanvas(canvas, list, theme, zoomScaleRef.current);
+    renderLocalInkCanvas(canvas, list, themeRef.current, zoomScaleRef.current, useCache);
   };
 
   useEffect(() => {
-    redraw(strokes);
+    redraw(strokes, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [strokes, theme, zoomScale]);
 
-  // Keep strokes rendered crisply whenever a sticky note or callout card resizes
+  // Mount ResizeObserver ONCE — never re-subscribe on zoom changes!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || typeof ResizeObserver === "undefined") return;
     const obs = new ResizeObserver(() => {
-      redraw(strokesRef.current);
+      redraw(strokesRef.current, true);
     });
     obs.observe(canvas);
-    return () => obs.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, zoomScale]);
+    return () => {
+      obs.disconnect();
+      if (drawRafRef.current !== null) {
+        window.cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
+    };
+  }, []);
 
   const toCanvasLocal = (e: PointerEvent | React.PointerEvent, canvas: HTMLCanvasElement) => {
     const rect = canvas.getBoundingClientRect();
@@ -179,7 +187,7 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
       erasedIds: new Set(),
       startTime: now,
     };
-    redraw([...strokesRef.current, stroke]);
+    redraw([...strokesRef.current, stroke], false);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -224,7 +232,15 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
         });
       }
     }
-    redraw([...strokesRef.current, active.stroke]);
+    if (drawRafRef.current === null) {
+      drawRafRef.current = window.requestAnimationFrame(() => {
+        drawRafRef.current = null;
+        const cur = activeRef.current;
+        if (cur?.stroke) {
+          redraw([...strokesRef.current, cur.stroke], false);
+        }
+      });
+    }
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -273,4 +289,4 @@ export const MiniInkPad: React.FC<MiniInkPadProps> = ({
       />
     </div>
   );
-};
+});

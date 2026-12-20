@@ -7,7 +7,6 @@ interface WebSnapshotViewProps {
   html: string;
   frozenWidth: number;
   frameHeight: number;
-  zoomScale: number;
   selectable: boolean;
   sliceOffsetY?: number;
   /** True for paginated web slices (including Page 1!) — locks exact height so pages NEVER overlap */
@@ -53,12 +52,11 @@ function makeHtmlCacheKey(html: string, frozenWidth: number): string {
  * - Word-span cache shared across all slices of the same webpage so underlines & highlights
  *   remain instant with zero redundant DOM walks.
  */
-export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
+export const WebSnapshotView: React.FC<WebSnapshotViewProps> = React.memo(({
   pageId,
   html,
   frozenWidth,
   frameHeight,
-  zoomScale,
   selectable,
   sliceOffsetY = 0,
   isPaginatedSlice = false,
@@ -260,12 +258,6 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
     sliceOffsetY,
   ]);
 
-  useEffect(() => {
-    if (!loadedRef.current || !shouldMountIframe || isPaginatedSlice || sliceOffsetY > 0) return;
-    const id = window.setTimeout(measureAndExtract, 140);
-    return () => window.clearTimeout(id);
-  }, [zoomScale, measureAndExtract, shouldMountIframe, isPaginatedSlice, sliceOffsetY]);
-
   const handleLoad = () => {
     loadedRef.current = true;
     attachIframeInteractionBridges();
@@ -301,7 +293,6 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
       style={{
         width: frozenWidth,
         height: frameHeight,
-        zoom: zoomScale,
         overflow: "hidden",
         position: "relative",
         pointerEvents: selectable ? "auto" : "none",
@@ -357,4 +348,4 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
       )}
     </div>
   );
-};
+});

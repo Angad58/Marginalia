@@ -24,6 +24,9 @@ import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
 import { WebSnapshotView } from "../documents/WebSnapshotView";
 import {
+  INK_OVERSCAN_PX,
+  appendCommittedAnnotation,
+  computeInkLayerGpuTransform,
   drawInkStroke,
   drawTextHighlight,
   renderCommittedAnnotations,
@@ -143,7 +146,7 @@ function getStrokeWorldBounds(
   };
 }
 
-export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
+export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   docSource,
   pdfDoc,
   pdfPageBaseScales,
@@ -186,6 +189,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onUpdateFrameText,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const worldLayerRef = useRef<HTMLDivElement | null>(null);
+  const stickyWorldLayerRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const wetCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const wetCtxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -193,13 +198,35 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const wordSpansByPageRef = useRef<Map<string, TextWordSpan[]>>(new Map());
 
   const cameraRef = useRef(camera);
-  cameraRef.current = camera;
+  const committedSnapshotCamRef = useRef<CameraState | null>(null);
+  const committedMetaRef = useRef<{
+    strokeCount: number;
+    highlightCount: number;
+    frames: PageFrame[];
+    theme: ThemeMode;
+    pulsingHighlightId: string | null;
+  } | null>(null);
+  const lastAppendedRef = useRef<{ strokeId?: string; highlightId?: string } | null>(null);
+  const inkRerasterTimerRef = useRef<number | null>(null);
+  const cameraCommitTimerRef = useRef<number | null>(null);
+  const lastCameraCommitAtRef = useRef<number>(0);
+  const lastPushedCameraRef = useRef<CameraState | null>(null);
+  const wetRafRef = useRef<number | null>(null);
+
   const framesRef = useRef(frames);
   framesRef.current = frames;
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
   const highlightsRef = useRef(highlights);
   highlightsRef.current = highlights;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const pulsingHighlightIdRef = useRef(pulsingHighlightId);
+  pulsingHighlightIdRef.current = pulsingHighlightId;
+  const onResizeFrameHeightRef = useRef(onResizeFrameHeight);
+  onResizeFrameHeightRef.current = onResizeFrameHeight;
+  const onCameraChangeRef = useRef(onCameraChange);
+  onCameraChangeRef.current = onCameraChange;
 
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -217,24 +244,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     h: window.innerHeight,
   }));
 
-  // Central Motion Engine Scroll-Settle Gate: zero per-frame React state churn!
-  useEffect(() => {
-    const now = performance.now();
-    const prev = lastCamPosRef.current;
-    const dt = Math.max(8, now - prev.t);
-    const speed = Math.hypot(camera.x - prev.x, camera.y - prev.y) / dt;
-    lastCamPosRef.current = { x: camera.x, y: camera.y, t: now };
-
-    scrollGateRef.current?.notifyMotion(
-      speed,
-      () => setIsScrollingFast(true),
-      () => setIsScrollingFast(false),
-    );
-  }, [camera.x, camera.y]);
-
+  // Cleanup timers and animation frames on unmount
   useEffect(() => {
     return () => {
       scrollGateRef.current?.dispose();
+      if (inkRerasterTimerRef.current !== null) window.clearTimeout(inkRerasterTimerRef.current);
+      if (cameraCommitTimerRef.current !== null) window.clearTimeout(cameraCommitTimerRef.current);
+      if (wetRafRef.current !== null) window.cancelAnimationFrame(wetRafRef.current);
     };
   }, []);
 
@@ -463,6 +479,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   } | null>(null);
 
   const framesById = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
+  const framesByIdRef = useRef(framesById);
+  framesByIdRef.current = framesById;
+
+  const handleMeasuredHeightStable = useCallback((pid: string, h: number) => {
+    onResizeFrameHeightRef.current?.(pid, h);
+  }, []);
+
+  const handleIframeRefStable = useCallback(
+    (pid: string, node: HTMLIFrameElement | null) => {
+      if (!iframeRefsMapRef) return;
+      if (node) iframeRefsMapRef.current.set(pid, node);
+      else iframeRefsMapRef.current.delete(pid);
+    },
+    [iframeRefsMapRef],
+  );
 
   useEffect(() => {
     const canvas = wetCanvasRef.current;
@@ -471,7 +502,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       canvas.getContext("2d", { desynchronized: true, alpha: true }) ?? canvas.getContext("2d");
   }, []);
 
-  const renderWetLayer = useCallback(() => {
+  const renderWetLayerNow = useCallback(() => {
     const canvas = wetCanvasRef.current;
     if (!canvas) return;
     const active = activeStrokeRef.current;
@@ -484,7 +515,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
     const targetW = Math.max(1, Math.round(canvas.clientWidth * dpr));
     const targetH = Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -500,66 +531,224 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     ctx.clearRect(0, 0, targetW, targetH);
     ctx.setTransform(cam.scale * dpr, 0, 0, cam.scale * dpr, cam.x * dpr, cam.y * dpr);
 
-    const fMap = new Map(framesRef.current.map((f) => [f.id, f]));
+    const fMap = framesByIdRef.current;
 
     if (active.isLineAwareHighlight && active.previewHighlight) {
-      drawTextHighlight(ctx, active.previewHighlight, fMap, theme, false);
+      drawTextHighlight(ctx, active.previewHighlight, fMap, themeRef.current, false);
     } else {
-      drawInkStroke(ctx, active.stroke, fMap, theme);
+      // Live wet stroke is mutated in place -> useCache = false
+      drawInkStroke(ctx, active.stroke, fMap, themeRef.current, false);
     }
 
     if (active.snapHaloWorld) {
       ctx.save();
       ctx.strokeStyle =
-        theme === "light" ? "rgba(214, 146, 44, 0.92)" : "rgba(242, 184, 75, 0.95)";
+        themeRef.current === "light" ? "rgba(214, 146, 44, 0.92)" : "rgba(242, 184, 75, 0.95)";
       ctx.lineWidth = 2.2 / cam.scale;
       ctx.beginPath();
       ctx.arc(active.snapHaloWorld.x, active.snapHaloWorld.y, 11 / cam.scale, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
-  }, [theme]);
+  }, []);
 
-  useEffect(() => {
+  /** Coalesces 240Hz HP Pen events to at most 1 wet-canvas draw per display frame */
+  const renderWetLayer = useCallback(
+    (immediate = false) => {
+      if (immediate) {
+        if (wetRafRef.current !== null) {
+          window.cancelAnimationFrame(wetRafRef.current);
+          wetRafRef.current = null;
+        }
+        renderWetLayerNow();
+        return;
+      }
+      if (wetRafRef.current === null) {
+        wetRafRef.current = window.requestAnimationFrame(() => {
+          wetRafRef.current = null;
+          renderWetLayerNow();
+        });
+      }
+    },
+    [renderWetLayerNow],
+  );
+
+  /** Full overscanned committed ink redraw (fast: Path2D WeakMap cache + frustum culling) */
+  const rerasterCommittedInk = useCallback((cam: CameraState) => {
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
+    if (inkRerasterTimerRef.current !== null) {
+      window.clearTimeout(inkRerasterTimerRef.current);
+      inkRerasterTimerRef.current = null;
+    }
     const visibleStrokes = eraserRef.current
-      ? strokes.filter((s) => !eraserRef.current!.erasedStrokeIds.has(s.id))
-      : strokes;
+      ? strokesRef.current.filter((s) => !eraserRef.current!.erasedStrokeIds.has(s.id))
+      : strokesRef.current;
     const visibleHighlights = eraserRef.current
-      ? highlights.filter((h) => !eraserRef.current!.erasedHighlightIds.has(h.id))
-      : highlights;
+      ? highlightsRef.current.filter((h) => !eraserRef.current!.erasedHighlightIds.has(h.id))
+      : highlightsRef.current;
 
     renderCommittedAnnotations(
       canvas,
       visibleStrokes,
       visibleHighlights,
-      frames,
-      camera,
-      theme,
-      pulsingHighlightId,
+      framesRef.current,
+      cam,
+      themeRef.current,
+      pulsingHighlightIdRef.current,
+      INK_OVERSCAN_PX,
+      framesByIdRef.current,
     );
-  }, [strokes, highlights, frames, camera, theme, pulsingHighlightId]);
+    canvas.style.transform = "translate3d(0px, 0px, 0px) scale(1)";
+    committedSnapshotCamRef.current = { ...cam };
+    committedMetaRef.current = {
+      strokeCount: visibleStrokes.length,
+      highlightCount: visibleHighlights.length,
+      frames: framesRef.current,
+      theme: themeRef.current,
+      pulsingHighlightId: pulsingHighlightIdRef.current,
+    };
+  }, []);
+
+  /**
+   * 120fps Hardware-Accelerated Camera Pump:
+   * Moves & scales the base reading layer (.canvas-world), committed ink layer (.ink-layer--committed),
+   * and sticky notes layer (.sticky-world-layer) together via pure GPU `translate3d + scale` transforms
+   * with ZERO layout reflow, ZERO canvas redraws within the 220px overscan buffer, and throttled React sync!
+   */
+  const applyLiveCamera = useCallback(
+    (nextCam: CameraState, source: "gesture" | "external") => {
+      cameraRef.current = nextCam;
+
+      const worldTransform = `translate3d(${nextCam.x}px, ${nextCam.y}px, 0px) scale(${nextCam.scale})`;
+      if (worldLayerRef.current) {
+        worldLayerRef.current.style.transform = worldTransform;
+      }
+      if (stickyWorldLayerRef.current) {
+        stickyWorldLayerRef.current.style.transform = worldTransform;
+      }
+
+      const canvas = committedCanvasRef.current;
+      const snapCam = committedSnapshotCamRef.current;
+      if (canvas && snapCam) {
+        const vw = viewportRef.current?.clientWidth || window.innerWidth;
+        const vh = viewportRef.current?.clientHeight || window.innerHeight;
+        const gpu = computeInkLayerGpuTransform(nextCam, snapCam, vw, vh, INK_OVERSCAN_PX);
+        if (gpu.needsReraster) {
+          rerasterCommittedInk(nextCam);
+        } else {
+          canvas.style.transform = `translate3d(${gpu.tx}px, ${gpu.ty}px, 0px) scale(${gpu.ds})`;
+          // After zoom stops, re-rasterize crisp retina ink once after 85ms settle
+          if (Math.abs(gpu.ds - 1) > 0.015) {
+            if (inkRerasterTimerRef.current !== null) {
+              window.clearTimeout(inkRerasterTimerRef.current);
+            }
+            inkRerasterTimerRef.current = window.setTimeout(() => {
+              inkRerasterTimerRef.current = null;
+              rerasterCommittedInk(cameraRef.current);
+            }, 85);
+          }
+        }
+      } else if (canvas) {
+        rerasterCommittedInk(nextCam);
+      }
+
+      if (source === "gesture") {
+        const now = performance.now();
+        const prev = lastCamPosRef.current;
+        const dt = Math.max(8, now - prev.t);
+        const speed = Math.hypot(nextCam.x - prev.x, nextCam.y - prev.y) / dt;
+        lastCamPosRef.current = { x: nextCam.x, y: nextCam.y, t: now };
+        scrollGateRef.current?.notifyMotion(
+          speed,
+          () => setIsScrollingFast(true),
+          () => setIsScrollingFast(false),
+        );
+
+        // Throttled React state sync (~9Hz during active pan/zoom + exact final commit on settle)
+        if (now - lastCameraCommitAtRef.current >= 110) {
+          lastCameraCommitAtRef.current = now;
+          const pushed = { ...nextCam };
+          lastPushedCameraRef.current = pushed;
+          onCameraChangeRef.current(pushed);
+        }
+        if (cameraCommitTimerRef.current !== null) {
+          window.clearTimeout(cameraCommitTimerRef.current);
+        }
+        cameraCommitTimerRef.current = window.setTimeout(() => {
+          cameraCommitTimerRef.current = null;
+          lastCameraCommitAtRef.current = performance.now();
+          const settled = { ...cameraRef.current };
+          lastPushedCameraRef.current = settled;
+          onCameraChangeRef.current(settled);
+        }, 95);
+      }
+    },
+    [rerasterCommittedInk],
+  );
+
+  // Sync external React `camera` updates (Fit Width, Zoom Slider, Jump to Highlight, Open Doc)
+  // while ignoring our own throttled gesture echoes so 120fps scrolling NEVER jumps backward!
+  useEffect(() => {
+    if (lastPushedCameraRef.current === camera) {
+      return;
+    }
+    applyLiveCamera(camera, "external");
+  }, [applyLiveCamera, camera]);
+
+  // Re-render committed ink when strokes, highlights, frames, theme, or pulse change
+  // (with O(1) incremental skip when a single stroke was just appended directly to the canvas!)
+  useEffect(() => {
+    const prevMeta = committedMetaRef.current;
+    const appended = lastAppendedRef.current;
+    lastAppendedRef.current = null;
+
+    if (
+      prevMeta &&
+      appended &&
+      !eraserRef.current &&
+      prevMeta.frames === frames &&
+      prevMeta.theme === theme &&
+      prevMeta.pulsingHighlightId === pulsingHighlightId &&
+      pulsingHighlightId === null
+    ) {
+      const addedOneStroke =
+        appended.strokeId !== undefined &&
+        strokes.length === prevMeta.strokeCount + 1 &&
+        strokes[strokes.length - 1]?.id === appended.strokeId;
+      const sameStrokes =
+        appended.strokeId === undefined && strokes.length === prevMeta.strokeCount;
+      const addedOneHighlight =
+        appended.highlightId !== undefined &&
+        highlights.length === prevMeta.highlightCount + 1 &&
+        highlights[highlights.length - 1]?.id === appended.highlightId;
+      const sameHighlights =
+        appended.highlightId === undefined && highlights.length === prevMeta.highlightCount;
+
+      if ((addedOneStroke || sameStrokes) && (addedOneHighlight || sameHighlights)) {
+        committedMetaRef.current = {
+          strokeCount: strokes.length,
+          highlightCount: highlights.length,
+          frames,
+          theme,
+          pulsingHighlightId,
+        };
+        return;
+      }
+    }
+
+    rerasterCommittedInk(cameraRef.current);
+  }, [strokes, highlights, frames, theme, pulsingHighlightId, rerasterCommittedInk]);
 
   useEffect(() => {
     const onResize = () => {
       setViewportSize({ w: window.innerWidth, h: window.innerHeight });
-      if (committedCanvasRef.current) {
-        renderCommittedAnnotations(
-          committedCanvasRef.current,
-          strokesRef.current,
-          highlightsRef.current,
-          framesRef.current,
-          cameraRef.current,
-          theme,
-          pulsingHighlightId,
-        );
-      }
-      renderWetLayer();
+      rerasterCommittedInk(cameraRef.current);
+      renderWetLayer(true);
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [pulsingHighlightId, renderWetLayer, theme]);
+  }, [renderWetLayer, rerasterCommittedInk]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -599,17 +788,17 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           e.clientX - rect.left,
           e.clientY - rect.top,
         );
-        onCameraChange(next);
+        applyLiveCamera(next, "gesture");
       } else {
         const dx = e.shiftKey ? -e.deltaY : -e.deltaX;
         const dy = e.shiftKey ? 0 : -e.deltaY;
-        onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
+        applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
       }
     };
 
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [onCameraChange]);
+  }, [applyLiveCamera]);
 
   const clearDwellTimer = () => {
     const active = activeStrokeRef.current;
@@ -706,25 +895,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         }
       }
 
-      if (changed && committedCanvasRef.current) {
-        const remainingStrokes = strokesRef.current.filter(
-          (s) => !eraser.erasedStrokeIds.has(s.id),
-        );
-        const remainingHighlights = highlightsRef.current.filter(
-          (h) => !eraser.erasedHighlightIds.has(h.id),
-        );
-        renderCommittedAnnotations(
-          committedCanvasRef.current,
-          remainingStrokes,
-          remainingHighlights,
-          framesRef.current,
-          cameraRef.current,
-          theme,
-          pulsingHighlightId,
-        );
+      if (changed) {
+        rerasterCommittedInk(cameraRef.current);
       }
     },
-    [framesById, pulsingHighlightId, theme],
+    [framesById, rerasterCommittedInk],
   );
 
   const toLocalInkPoint = (
@@ -1111,11 +1286,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           pinchStartRef.current;
         const nextScale = clampZoom(startCam.scale * (currentDist / startDist));
         const worldFocus = screenToWorld(startMidX, startMidY, startCam);
-        onCameraChange({
-          x: midX - worldFocus.x * nextScale,
-          y: midY - worldFocus.y * nextScale,
-          scale: nextScale,
-        });
+        applyLiveCamera(
+          {
+            x: midX - worldFocus.x * nextScale,
+            y: midY - worldFocus.y * nextScale,
+            scale: nextScale,
+          },
+          "gesture",
+        );
         return;
       }
     }
@@ -1126,7 +1304,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       panDragRef.current.lastX = sx;
       panDragRef.current.lastY = sy;
       const cam = cameraRef.current;
-      onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
+      applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
       return;
     }
 
@@ -1292,8 +1470,36 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       activeStrokeRef.current = null;
       onStatusHint(null);
 
+      const tryAppendFast = (stroke: InkStroke | null, hl: TextHighlight | null) => {
+        const canvas = committedCanvasRef.current;
+        const snapCam = committedSnapshotCamRef.current;
+        const curCam = cameraRef.current;
+        if (
+          canvas &&
+          snapCam &&
+          Math.abs(snapCam.x - curCam.x) < 0.5 &&
+          Math.abs(snapCam.y - curCam.y) < 0.5 &&
+          Math.abs(snapCam.scale - curCam.scale) < 0.001
+        ) {
+          appendCommittedAnnotation(
+            canvas,
+            stroke,
+            hl,
+            framesByIdRef.current,
+            curCam,
+            themeRef.current,
+            INK_OVERSCAN_PX,
+          );
+          lastAppendedRef.current = {
+            strokeId: stroke?.id,
+            highlightId: hl?.id,
+          };
+        }
+      };
+
       if (active.isLineAwareHighlight) {
         if (active.previewHighlight) {
+          tryAppendFast(null, active.previewHighlight);
           onCommitInkAndHighlight(null, active.previewHighlight);
           const lastR = active.previewHighlight.rects[active.previewHighlight.rects.length - 1]!;
           flashNoteTarget({
@@ -1302,6 +1508,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             highlight: active.previewHighlight,
           });
         } else if (active.stroke.points.length > 3) {
+          tryAppendFast(active.stroke, null);
           onCommitInkAndHighlight(active.stroke, null);
           if (active.stroke.space === "page" && active.stroke.pageId) {
             const xs = active.stroke.points.map((p) => p.x);
@@ -1317,7 +1524,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             });
           }
         }
-        renderWetLayer();
+        renderWetLayer(true);
         return;
       }
 
@@ -1421,6 +1628,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           }
         }
 
+        tryAppendFast(finalStroke, capturedHighlight);
         onCommitInkAndHighlight(finalStroke, capturedHighlight);
         if (capturedHighlight && capturedHighlight.rects.length > 0) {
           const lastR = capturedHighlight.rects[capturedHighlight.rects.length - 1]!;
@@ -1451,7 +1659,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           }
         }
       }
-      renderWetLayer();
+      renderWetLayer(true);
     }
   };
 
@@ -1498,13 +1706,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       frameDragRef.current = null;
       setDraggingFrameTilt(null);
     }
-  };
-
-  const gridStep = Math.max(14, 28 * camera.scale);
-  const deskGridStyle: React.CSSProperties = {
-    backgroundImage: `radial-gradient(circle, var(--desk-dot) 1.15px, transparent 1.15px)`,
-    backgroundSize: `${gridStep}px ${gridStep}px`,
-    backgroundPosition: `${camera.x % gridStep}px ${camera.y % gridStep}px`,
   };
 
   const isSelectMode = activeTool === "select" && !spacePressed && !linkingStickyId;
@@ -1644,56 +1845,61 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       const cam = cameraRef.current;
       if (ctrlKey) {
         const zoomFactor = Math.exp(-deltaY * 0.0022);
-        onCameraChange(
+        applyLiveCamera(
           zoomCameraAtScreenPoint(cam, cam.scale * zoomFactor, clientX - rect.left, clientY - rect.top),
+          "gesture",
         );
       } else {
         const dx = shiftKey ? -deltaY : -deltaX;
         const dy = shiftKey ? 0 : -deltaY;
-        onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
+        applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
       }
     },
-    [onCameraChange],
+    [applyLiveCamera],
   );
 
-  const handleIframeMiddlePanStart = useCallback((clientX: number, clientY: number) => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    let lastX = clientX - rect.left;
-    let lastY = clientY - rect.top;
-    panDragRef.current = { pointerId: -999, lastX, lastY };
-    setIsPanning(true);
+  const handleIframeMiddlePanStart = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = viewportRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      let lastX = clientX - rect.left;
+      let lastY = clientY - rect.top;
+      panDragRef.current = { pointerId: -999, lastX, lastY };
+      setIsPanning(true);
 
-    const onWinMove = (ev: MouseEvent) => {
-      const r = el.getBoundingClientRect();
-      const sx = ev.clientX - r.left;
-      const sy = ev.clientY - r.top;
-      const dx = sx - lastX;
-      const dy = sy - lastY;
-      lastX = sx;
-      lastY = sy;
-      const cam = cameraRef.current;
-      onCameraChange({ ...cam, x: cam.x + dx, y: cam.y + dy });
-    };
+      const onWinMove = (ev: MouseEvent) => {
+        const r = el.getBoundingClientRect();
+        const sx = ev.clientX - r.left;
+        const sy = ev.clientY - r.top;
+        const dx = sx - lastX;
+        const dy = sy - lastY;
+        lastX = sx;
+        lastY = sy;
+        const cam = cameraRef.current;
+        applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
+      };
 
-    const onWinUp = () => {
-      panDragRef.current = null;
-      setIsPanning(false);
-      window.removeEventListener("mousemove", onWinMove);
-      window.removeEventListener("mouseup", onWinUp);
-    };
+      const onWinUp = () => {
+        panDragRef.current = null;
+        setIsPanning(false);
+        window.removeEventListener("mousemove", onWinMove);
+        window.removeEventListener("mouseup", onWinUp);
+      };
 
-    window.addEventListener("mousemove", onWinMove);
-    window.addEventListener("mouseup", onWinUp);
-  }, [onCameraChange]);
+      window.addEventListener("mousemove", onWinMove);
+      window.addEventListener("mouseup", onWinUp);
+    },
+    [applyLiveCamera],
+  );
+
+  const initialWorldTransform = `translate3d(${cameraRef.current.x}px, ${cameraRef.current.y}px, 0px) scale(${cameraRef.current.scale})`;
 
   return (
     <div
       ref={viewportRef}
       className="canvas-viewport"
       data-cursor={cursorMode}
-      style={deskGridStyle}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointer}
@@ -1706,15 +1912,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Screen-space positioned PageFrames — crisp native text & PDF rendering at 250%–500% zoom */}
-      <div className="canvas-world">
+      {/* Unified GPU-Composited Base Reading Layer: zero layout reflow or iframe zoom churn on pan/zoom! */}
+      <div
+        ref={worldLayerRef}
+        className="canvas-world"
+        style={{ transform: initialWorldTransform }}
+      >
         {frames.map((frame) => {
-          const screenLeft = frame.x * camera.scale + camera.x;
-          const screenTop = frame.y * camera.scale + camera.y;
-          const screenWidth = frame.width * camera.scale;
-          const screenHeight = frame.height * camera.scale;
           const visible = isFrameVisible(frame);
-
           const isFocused = frame.id === focusedFrameId;
           const isTilting = draggingFrameTilt?.frameId === frame.id;
           const tiltDeg = isTilting ? draggingFrameTilt.deg : 0;
@@ -1728,10 +1933,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               }}
               className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isTilting ? "paper-frame--tilting" : ""} ${isSelectMode ? "paper-frame--selectable" : ""}`}
               style={{
-                left: screenLeft,
-                top: screenTop,
-                width: screenWidth,
-                height: screenHeight,
+                left: frame.x,
+                top: frame.y,
+                width: frame.width,
+                height: frame.height,
                 transform: tiltDeg !== 0 ? `rotate(${tiltDeg.toFixed(2)}deg)` : undefined,
               }}
             >
@@ -1766,7 +1971,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   style={{
                     width: frame.width,
                     height: frame.height,
-                    zoom: camera.scale,
                   }}
                   onPointerDown={(e) => {
                     if (isSelectMode) e.stopPropagation();
@@ -1794,20 +1998,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   html={frame.extraSnapshotHtml}
                   frozenWidth={frame.extraFrozenWidth ?? frame.width}
                   frameHeight={frame.height}
-                  zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
                   isPaginatedSlice={frame.contentKind === "web-slice"}
                   isVisible={visible}
                   isFocused={isFocused}
                   isScrollingFast={isScrollingFast}
-                  onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
+                  onMeasuredHeight={handleMeasuredHeightStable}
                   onWordSpansExtracted={handlePdfWordsExtracted}
-                  onIframeRef={(pid, node) => {
-                    if (!iframeRefsMapRef) return;
-                    if (node) iframeRefsMapRef.current.set(pid, node);
-                    else iframeRefsMapRef.current.delete(pid);
-                  }}
+                  onIframeRef={handleIframeRefStable}
                   onIframeWheel={handleIframeWheel}
                   onIframeMiddlePanStart={handleIframeMiddlePanStart}
                 />
@@ -1819,7 +2018,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   baseScale={pdfPageBaseScales[frame.id] ?? 1.25}
                   frameWidth={frame.width}
                   frameHeight={frame.height}
-                  zoomScale={camera.scale}
                   renderZoom={pdfRenderZoom}
                   isVisible={visible}
                   selectable={isSelectMode}
@@ -1831,20 +2029,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   html={snapshotHtml}
                   frozenWidth={frame.width}
                   frameHeight={frame.height}
-                  zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
                   isPaginatedSlice={frame.contentKind === "web-slice"}
                   isVisible={visible}
                   isFocused={isFocused}
                   isScrollingFast={isScrollingFast}
-                  onMeasuredHeight={(pid, h) => onResizeFrameHeight?.(pid, h)}
+                  onMeasuredHeight={handleMeasuredHeightStable}
                   onWordSpansExtracted={handlePdfWordsExtracted}
-                  onIframeRef={(pid, node) => {
-                    if (!iframeRefsMapRef) return;
-                    if (node) iframeRefsMapRef.current.set(pid, node);
-                    else iframeRefsMapRef.current.delete(pid);
-                  }}
+                  onIframeRef={handleIframeRefStable}
                   onIframeWheel={handleIframeWheel}
                   onIframeMiddlePanStart={handleIframeMiddlePanStart}
                 />
@@ -1853,7 +2046,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   style={{
                     width: frame.width,
                     height: frame.height,
-                    zoom: camera.scale,
                     userSelect: isSelectMode ? "text" : "none",
                   }}
                 >
@@ -1865,10 +2057,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         })}
       </div>
 
-      {/* Committed High-DPI Ink & Word-Height Highlight Canvas */}
+      {/* Overscanned GPU-Transformed Committed Ink & Highlight Canvas (zero redraws during smooth pan/zoom!) */}
       <canvas ref={committedCanvasRef} className="ink-layer ink-layer--committed" />
 
-      {/* Low-Latency Active Wet Ink Canvas (desynchronized: true) */}
+      {/* Low-Latency Active Wet Ink Canvas (rAF-batched, desynchronized: true) */}
       <canvas ref={wetCanvasRef} className="ink-layer ink-layer--wet" />
 
       {/* Live target-line highlight glow while hovering during Link Mode */}
@@ -1893,19 +2085,26 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         );
       })()}
 
-      {/* Unified Tactile Foldable Sticky Notes + Live Multi-Line Elastic Arrows */}
-      <StickyNoteLayer
-        stickies={stickies}
-        highlights={highlights}
-        frames={frames}
-        camera={camera}
-        theme={theme}
-        inkColor={noteInkColor}
-        linkingStickyId={linkingStickyId}
-        onToggleLinkMode={onToggleLinkMode}
-        onUpdateSticky={onUpdateSticky}
-        onDeleteSticky={onDeleteSticky}
-      />
+      {/* Unified GPU-Transformed Sticky Notes & Multi-Line Elastic Arrows Layer */}
+      <div
+        ref={stickyWorldLayerRef}
+        className="sticky-world-layer"
+        style={{ transform: initialWorldTransform }}
+      >
+        <StickyNoteLayer
+          stickies={stickies}
+          highlights={highlights}
+          frames={frames}
+          cameraRef={cameraRef}
+          renderZoom={pdfRenderZoom}
+          theme={theme}
+          inkColor={noteInkColor}
+          linkingStickyId={linkingStickyId}
+          onToggleLinkMode={onToggleLinkMode}
+          onUpdateSticky={onUpdateSticky}
+          onDeleteSticky={onDeleteSticky}
+        />
+      </div>
 
       {/* Canvas Select & Delete overlay boxes + floating Delete / Add-a-note bar */}
       {selectionOverlay && !linkingStickyId && (
@@ -2001,7 +2200,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           const box = trackEl.getBoundingClientRect();
           const ratio = Math.max(0, Math.min(1, (clientY - box.top - thumbH / 2) / Math.max(1, box.height - thumbH)));
           const nextWorldTop = minWorldY + ratio * scrollable;
-          onCameraChange({ ...cameraRef.current, y: -nextWorldTop * cameraRef.current.scale });
+          applyLiveCamera(
+            { ...cameraRef.current, y: -nextWorldTop * cameraRef.current.scale },
+            "gesture",
+          );
         };
 
         return (
@@ -2042,4 +2244,4 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       })()}
     </div>
   );
-};
+});
