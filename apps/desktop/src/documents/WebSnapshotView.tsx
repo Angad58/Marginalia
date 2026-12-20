@@ -110,6 +110,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   useEffect(() => {
     if (!isVisible) {
       setShouldMountIframe(false);
+      setIframeReady(false);
       loadedRef.current = false;
       return;
     }
@@ -289,11 +290,11 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   };
 
   const renderedIframeH = Math.max(frameHeight + sliceOffsetY, innerDocHeight);
-  // Skeleton handoff shimmer plays ONLY on first-ever load of the focused visible page —
-  // NEVER replays or flashes gray once already loaded!
+  // Skeleton handoff shimmer plays ONLY on first-ever load of the focused visible page.
+  // Unfocused unloaded/loading pages stay as a calm static dark card surface (var(--paper-bg))
+  // with NO skeleton lines, NO shimmer animation, and NO bright white flash.
   const needsInitialHandoff = !alreadyLoadedOnce && (!shouldMountIframe || !iframeReady);
   const showAnimatedSkeleton = isVisible && isFocused && needsInitialHandoff;
-  const showQuietPlaceholder = isVisible && !shouldMountIframe && !showAnimatedSkeleton;
 
   return (
     <div
@@ -304,7 +305,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         overflow: "hidden",
         position: "relative",
         pointerEvents: selectable ? "auto" : "none",
-        background: "#ffffff",
+        background: "var(--paper-bg)",
       }}
     >
       {shouldMountIframe && (
@@ -332,14 +333,15 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
             border: "none",
             display: "block",
             pointerEvents: selectable ? "auto" : "none",
-            background: "#ffffff",
+            opacity: alreadyLoadedOnce ? (iframeReady ? 1 : 0) : undefined,
+            background: iframeReady ? "#ffffff" : "transparent",
           }}
         />
       )}
 
-      {(showAnimatedSkeleton || showQuietPlaceholder) && (
+      {showAnimatedSkeleton && (
         <div
-          className={`page-skeleton-handoff ${showAnimatedSkeleton ? "page-skeleton-handoff--active" : ""}`}
+          className="page-skeleton-handoff page-skeleton-handoff--active"
           aria-hidden="true"
         >
           <div className="skeleton-line skeleton-line--title" />

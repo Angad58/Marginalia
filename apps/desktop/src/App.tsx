@@ -982,7 +982,7 @@ export function App() {
 
         const docId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const now = new Date().toISOString();
-        const frozenWidth = Math.max(680, Math.min(2400, Math.round(payload.frozenWidth || 960)));
+        const frozenWidth = Math.max(540, Math.min(2000, Math.round(payload.frozenWidth || 720)));
         const initialFrames: PageFrame[] = [
           {
             id: `${docId}-p1`,

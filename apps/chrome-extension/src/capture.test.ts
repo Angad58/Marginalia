@@ -85,20 +85,104 @@ describe("Chrome Extension SPA Capture Engine", () => {
     expect(payload.html).not.toContain("1.3 RSI and intelligence explosion");
   });
 
-  it("Exact Visual Snapshot trims empty outer viewport gutters and unlocks inner scroll + ancestor flex shell", async () => {
+  it("Exact Visual Snapshot trims empty outer viewport gutters tightly around leaf prose (ignoring full-width <main> wrappers) and unlocks inner scroll", async () => {
+    // Stretch <main> to full 1920px viewport width (just like Tailwind/React SPAs!) while prose stays 700px centered
+    const main = document.getElementById("active-lesson")!;
+    mockRect(main, { left: 0, top: 40, width: 1920, height: 960 });
+
     const payload = await captureCurrentPage({
       captureMode: "exact",
       stripClutter: false,
       expandDropdowns: true,
     });
 
-    // Content occupies x=420..1340 (920px wide) inside 1920px viewport -> trimmed cleanly to ~1016px (+48px each side)
-    expect(payload.frozenWidth).toBeGreaterThanOrEqual(980);
-    expect(payload.frozenWidth).toBeLessThan(1200);
+    // Leaf prose occupies x=460..1160 (700px wide) -> tightly cropped to ~768px (+34px each side), NOT 1920px!
+    expect(payload.frozenWidth).toBeGreaterThanOrEqual(720);
+    expect(payload.frozenWidth).toBeLessThan(840);
     expect(payload.title).toBe("Perspectives and disagreements");
     expect(payload.html).toContain('id="app-shell"');
     expect(payload.html).toContain('data-mg-unlock-scroll="1"');
     expect(payload.html).toContain("Future of Life Institute letter");
+  });
+
+  it("Clean Paper Mode expands ALL in-article dropdown types (Radix data-state, custom > [...] omission toggles) while keeping already-open blocks open", async () => {
+    const main = document.getElementById("active-lesson")!;
+
+    // 1. Custom React `> [...]` omission toggle without aria-expanded
+    const omitWrap = document.createElement("div");
+    const omitBtn = document.createElement("button");
+    omitBtn.textContent = "> [...]";
+    const omitPanel = document.createElement("div");
+    omitPanel.style.display = "none";
+    omitPanel.innerHTML = "<p>Expanded omitted paragraph from Legg &amp; Hutter.</p>";
+    omitBtn.addEventListener("click", () => {
+      const open = omitPanel.style.display !== "none";
+      omitPanel.style.display = open ? "none" : "block";
+      mockRect(omitPanel, open ? { width: 0, height: 0 } : { left: 460, top: 400, width: 700, height: 60 });
+      const p = omitPanel.querySelector("p");
+      if (p) mockRect(p, open ? { width: 0, height: 0 } : { left: 460, top: 404, width: 700, height: 48 });
+    });
+    omitWrap.append(omitBtn, omitPanel);
+    mockRect(omitWrap, { left: 460, top: 360, width: 700, height: 32 });
+    mockRect(omitBtn, { left: 460, top: 360, width: 80, height: 28 });
+    mockRect(omitPanel, { left: 0, top: 0, width: 0, height: 0 });
+    main.appendChild(omitWrap);
+
+    // 2. Radix-style `[data-state="closed"]` async accordion
+    const radixBtn = document.createElement("button");
+    radixBtn.setAttribute("data-state", "closed");
+    radixBtn.textContent = "Technical appendix";
+    const radixPanel = document.createElement("div");
+    radixBtn.addEventListener("click", () => {
+      const nextOpen = radixBtn.getAttribute("data-state") === "closed";
+      radixBtn.setAttribute("data-state", nextOpen ? "open" : "closed");
+      if (nextOpen) {
+        radixPanel.innerHTML = "<p>Radix lazily mounted appendix text.</p>";
+        mockRect(radixPanel, { left: 460, top: 500, width: 700, height: 48 });
+        const rp = radixPanel.querySelector("p");
+        if (rp) mockRect(rp, { left: 460, top: 504, width: 700, height: 40 });
+      } else {
+        radixPanel.innerHTML = "";
+        mockRect(radixPanel, { width: 0, height: 0 });
+      }
+    });
+    mockRect(radixBtn, { left: 460, top: 460, width: 220, height: 28 });
+    mockRect(radixPanel, { width: 0, height: 0 });
+    main.append(radixBtn, radixPanel);
+
+    // 3. Already-open omission block (`v [...]`) must NOT be toggled closed
+    let alreadyOpenClicks = 0;
+    const alreadyOpenWrap = document.createElement("div");
+    const alreadyOpenBtn = document.createElement("button");
+    alreadyOpenBtn.textContent = "v [...] This part of the article was omitted for brevity.";
+    alreadyOpenBtn.addEventListener("click", () => {
+      alreadyOpenClicks += 1;
+    });
+    const alreadyOpenBody = document.createElement("div");
+    alreadyOpenBody.innerHTML =
+      "<p>Already visible omitted block that should remain open and never be collapsed by clipping.</p>";
+    alreadyOpenWrap.append(alreadyOpenBtn, alreadyOpenBody);
+    mockRect(alreadyOpenWrap, { left: 460, top: 560, width: 700, height: 100 });
+    mockRect(alreadyOpenBtn, { left: 460, top: 560, width: 360, height: 24 });
+    mockRect(alreadyOpenBody, { left: 460, top: 590, width: 700, height: 64 });
+    const aop = alreadyOpenBody.querySelector("p");
+    if (aop) mockRect(aop, { left: 460, top: 594, width: 700, height: 52 });
+    main.appendChild(alreadyOpenWrap);
+
+    const payload = await captureCurrentPage({
+      captureMode: "clean-paper",
+      stripClutter: false,
+      expandDropdowns: true,
+    });
+
+    expect(payload.frozenWidth).toBe(660);
+    expect(payload.html).toContain("Expanded omitted paragraph from Legg");
+    expect(payload.html).toContain("Radix lazily mounted appendix text.");
+    expect(payload.html).toContain("Already visible omitted block that should remain open");
+    expect(alreadyOpenClicks).toBe(0);
+    // Live page cleanly restored after capture
+    expect(omitPanel.style.display).toBe("none");
+    expect(radixBtn.getAttribute("data-state")).toBe("closed");
   });
 
   it("Clean Paper Mode focuses strictly on the open active section and never expands giant course sidebar accordions", async () => {

@@ -275,81 +275,264 @@ export function extractVisibleTitle(root: HTMLElement, doc: Document, win: Windo
   return (doc.title || "Clipped Article").trim();
 }
 
+const DISCLOSURE_TEXT_RE =
+  /\[\s*(?:\.\.\.|…)\s*\]|^\s*(?:[>▸►▶›+]\s*)?(?:\.\.\.|…|omitted\b|show\s+more|read\s+more|see\s+more|view\s+more|expand\b|more\s+on\b|unfold\b|full\s+text|continue\s+reading|show\s+answer|show\s+solution|show\s+proof|show\s+hint|show\s+details|view\s+details|reveal\b)|omitted\s+for\s+brevity/i;
+
+const ALREADY_OPEN_OR_ACTION_RE =
+  /\b(show\s+less|hide\b|collapse\b|close\b|copy\b|share\b|play\b|pause\b|listen\b|audio\b|hands-?free|next\b|prev(?:ious)?\b|back\b|login|log\s+in|sign\s+in|sign\s+up|subscribe|search\b|filter\b|menu\b|settings?\b|tutor\b|chat\b|ask\b|help\b|feedback\b|download\b|print\b|bookmark|save\b|like\b|edit\b|delete\b|submit\b|send\b)\b/i;
+
+function isSafeInArticleTrigger(el: HTMLElement, win: Window): boolean {
+  if (!isLiveElementVisible(el, win)) return false;
+  if (el.closest(NAV_CHROME_SELECTOR) || el.closest(FLOATING_POPOVER_SELECTOR)) return false;
+  if (el.closest("header, footer, nav, aside, form, a[href]")) return false;
+  if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+  if (el.getAttribute("aria-haspopup")) return false;
+  const type = (el.getAttribute("type") || "").toLowerCase();
+  if (type === "submit" || type === "reset") return false;
+  const role = (el.getAttribute("role") || "").toLowerCase();
+  if (role === "tab" || role === "menuitem" || role === "link" || role === "option") return false;
+  if (el.querySelector("a[href], input, textarea, select")) return false;
+  return true;
+}
+
+function isLikelyInArticleDisclosure(el: HTMLElement, win: Window): boolean {
+  if (!isSafeInArticleTrigger(el, win)) return false;
+
+  const ariaExpanded = el.getAttribute("aria-expanded");
+  const dataState = el.getAttribute("data-state");
+  if (ariaExpanded === "true" || dataState === "open") return false;
+
+  const text = (el.textContent || "").trim().replace(/\s+/g, " ");
+  const hasExplicitClosedAttr =
+    ariaExpanded === "false" ||
+    dataState === "closed" ||
+    (el.getAttribute("aria-pressed") === "false" && Boolean(el.getAttribute("aria-controls"))) ||
+    el.hasAttribute("data-accordion-target") ||
+    el.getAttribute("data-bs-toggle") === "collapse" ||
+    el.getAttribute("data-toggle") === "collapse";
+
+  if (hasExplicitClosedAttr) {
+    if (text.length > 0 && ALREADY_OPEN_OR_ACTION_RE.test(text) && !DISCLOSURE_TEXT_RE.test(text)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Custom React/MDX omission & disclosure toggles without aria-expanded/data-state
+  if (text.length === 0 || text.length > 110) return false;
+  if (/\b(show\s+less|hide|collapse)\b/i.test(text)) return false;
+  if (el.getAttribute("aria-pressed") === "true" || el.getAttribute("data-open") === "true") {
+    return false;
+  }
+  // Skip already-expanded downward-chevron disclosures (e.g. `v [...] This part was omitted...`)
+  if (/^[v▾▼⌄−–]\s*/i.test(text)) return false;
+
+  // Check if a sibling disclosure panel inside the same wrapper is ALREADY visible & populated
+  const parent = el.parentElement;
+  if (parent && parent.children.length === 2) {
+    const sibling = parent.children[0] === el ? parent.children[1] : parent.children[0];
+    if (
+      sibling &&
+      sibling instanceof HTMLElement &&
+      isLiveElementVisible(sibling, win) &&
+      (sibling.textContent || "").trim().length > 60 &&
+      sibling.getBoundingClientRect().height > 24
+    ) {
+      return false;
+    }
+  }
+
+  const svgIcon = el.querySelector("svg");
+  const svgClass = svgIcon?.getAttribute("class") || "";
+  if (/\brotate-(?:90|180)\b/.test(svgClass)) {
+    return false;
+  }
+
+  const isButtonLike = el.tagName === "BUTTON" || el.getAttribute("role") === "button";
+  if (DISCLOSURE_TEXT_RE.test(text)) {
+    if (isButtonLike) return true;
+    // Allow clickable div/span omission rows (e.g., `> [...]` styled with cursor:pointer)
+    if (!el.querySelector("button, p, article, section")) {
+      const cursor = win.getComputedStyle(el).cursor;
+      if (cursor === "pointer" || el.hasAttribute("tabindex")) return true;
+    }
+    return false;
+  }
+
+  if (isButtonLike && !ALREADY_OPEN_OR_ACTION_RE.test(text) && text.length <= 90) {
+    // Chevron/caret SVG or leading triangle inside an in-article disclosure button
+    const hasLeadingChevronGlyph = /^[>▸►▶›+]\s*/.test(text);
+    let hasSmallChevronSvg = false;
+    if (svgIcon) {
+      const sr = svgIcon.getBoundingClientRect();
+      hasSmallChevronSvg =
+        (sr.width === 0 && sr.height === 0) || (sr.width <= 26 && sr.height <= 26);
+    }
+    if (hasLeadingChevronGlyph || hasSmallChevronSvg) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
- * Collects DOM elements that are collapsible dropdowns/accordions whose trigger IS visible
- * inside the active article, so they can be expanded cleanly into the snapshot while
- * truly unrelated hidden SPA routes/tabs stay excluded.
+ * Expands ALL safe in-article dropdowns, accordions, `<details>`, Radix `[data-state="closed"]`,
+ * and custom omission toggles (e.g. `> [...]` / "More on...") strictly inside `liveRoot`,
+ * awaiting React/SPA DOM flushes BEFORE visibility & hidden-node marking runs!
  */
-function markLiveDomMetadata(
+async function expandLiveDisclosures(
   liveRoot: Element,
   win: Window,
   expandDropdowns: boolean,
-): { cleanup: () => void; expandedTriggerButtons: HTMLElement[] } {
+): Promise<{
+  allowedExpandedPanels: Set<Element>;
+  restore: () => void;
+}> {
+  const allowedExpandedPanels = new Set<Element>();
+  const openedDetails: HTMLDetailsElement[] = [];
+  const clickedTriggers: HTMLElement[] = [];
+  const clickedSet = new Set<Element>();
+
+  if (!expandDropdowns) {
+    return { allowedExpandedPanels, restore: () => {} };
+  }
+
+  const MAX_AUTO_EXPAND = 60;
+  let totalExpanded = 0;
+
+  for (let pass = 0; pass < 2; pass++) {
+    let clickedThisPass = 0;
+
+    // 1. Open native <details> inside visible active article areas
+    for (const det of Array.from(liveRoot.querySelectorAll<HTMLDetailsElement>("details"))) {
+      if (det.closest(NAV_CHROME_SELECTOR) || det.closest(FLOATING_POPOVER_SELECTOR)) continue;
+      if (!isLiveElementVisible(det, win)) continue;
+      if (!det.open) {
+        det.open = true;
+        openedDetails.push(det);
+        totalExpanded += 1;
+      }
+      allowedExpandedPanels.add(det);
+      for (const child of Array.from(det.querySelectorAll("*"))) {
+        allowedExpandedPanels.add(child);
+      }
+    }
+
+    // 2. Discover & expand ARIA, Radix, Bootstrap, and custom React omission toggles inside activeRoot
+    const candidateNodes = Array.from(
+      liveRoot.querySelectorAll<HTMLElement>(
+        "[aria-expanded='false'], [data-state='closed'], [data-accordion-target], [data-bs-toggle='collapse'], [data-toggle='collapse'], button, [role='button'], div, span",
+      ),
+    );
+
+    for (const trigger of candidateNodes) {
+      if (totalExpanded >= MAX_AUTO_EXPAND) break;
+      if (clickedSet.has(trigger)) continue;
+
+      // Fast-path filter for generic div/span so huge articles stay instant
+      if (
+        (trigger.tagName === "DIV" || trigger.tagName === "SPAN") &&
+        !trigger.hasAttribute("aria-expanded") &&
+        !trigger.hasAttribute("data-state") &&
+        trigger.getAttribute("role") !== "button"
+      ) {
+        const rawText = trigger.textContent || "";
+        if (rawText.length === 0 || rawText.length > 120) continue;
+        if (!DISCLOSURE_TEXT_RE.test(rawText)) continue;
+      }
+
+      if (!isLikelyInArticleDisclosure(trigger, win)) continue;
+
+      const controlsId = trigger.getAttribute("aria-controls");
+      const panel = controlsId ? liveRoot.ownerDocument.getElementById(controlsId) : null;
+      if (panel && liveRoot.contains(panel) && !panel.closest(NAV_CHROME_SELECTOR)) {
+        allowedExpandedPanels.add(panel);
+        for (const child of Array.from(panel.querySelectorAll("*"))) {
+          allowedExpandedPanels.add(child);
+        }
+      }
+
+      const nextSiblingBefore = trigger.nextElementSibling;
+      const siblingWasHidden =
+        nextSiblingBefore instanceof HTMLElement && !isLiveElementVisible(nextSiblingBefore, win);
+
+      try {
+        trigger.click();
+        clickedSet.add(trigger);
+        clickedTriggers.push(trigger);
+        totalExpanded += 1;
+        clickedThisPass += 1;
+
+        // If clicking opened/mounted an immediate sibling panel (even mid-CSS-transition!), protect it from hidden pruning
+        const nextSiblingAfter = trigger.nextElementSibling;
+        if (
+          nextSiblingAfter instanceof HTMLElement &&
+          liveRoot.contains(nextSiblingAfter) &&
+          !nextSiblingAfter.closest(NAV_CHROME_SELECTOR) &&
+          (siblingWasHidden || nextSiblingAfter !== nextSiblingBefore)
+        ) {
+          allowedExpandedPanels.add(nextSiblingAfter);
+          for (const child of Array.from(nextSiblingAfter.querySelectorAll("*"))) {
+            allowedExpandedPanels.add(child);
+          }
+        }
+      } catch {
+        // Safe ignore
+      }
+    }
+
+    if (clickedThisPass === 0) break;
+    // Wait for React/Vue/Svelte state flush & CSS transitions before scanning nested disclosures or marking hidden nodes!
+    await new Promise((resolve) => win.setTimeout(resolve, pass === 0 ? 240 : 150));
+  }
+
+  return {
+    allowedExpandedPanels,
+    restore: () => {
+      // Re-collapse clicked triggers in reverse order (inner nested disclosures first)
+      for (let i = clickedTriggers.length - 1; i >= 0; i--) {
+        try {
+          clickedTriggers[i]!.click();
+        } catch {
+          // Safe ignore
+        }
+      }
+      for (const det of openedDetails) {
+        det.open = false;
+      }
+    },
+  };
+}
+
+/**
+ * Walks the live DOM (AFTER disclosures have expanded and flushed) to stamp hidden nodes,
+ * expanded panels, inner scroll containers, and fixed overlays before cloning.
+ */
+function markLiveVisibilityAndScrollTraps(
+  liveRoot: Element,
+  win: Window,
+  allowedExpandedPanels: Set<Element>,
+): { cleanup: () => void } {
   const touched: Array<{ el: Element; attr: string }> = [];
-  const expandedTriggerButtons: HTMLElement[] = [];
 
   const mark = (el: Element, attr: string, val = "1") => {
     el.setAttribute(attr, val);
     touched.push({ el, attr });
   };
 
-  // 1. Identify expandable accordion panels linked to VISIBLE triggers inside the active root
-  const allowedExpandedPanels = new Set<Element>();
-  if (expandDropdowns) {
-    // Open native <details> inside visible areas
-    for (const det of Array.from(liveRoot.querySelectorAll("details"))) {
-      if (isLiveElementVisible(det, win)) {
-        mark(det, "data-mg-open-details");
-        allowedExpandedPanels.add(det);
-        for (const child of Array.from(det.querySelectorAll("*"))) {
-          allowedExpandedPanels.add(child);
-        }
-      }
-    }
-
-    // Check aria-expanded="false" buttons strictly INSIDE visible article prose (max 12 so course trees never explode)
-    let autoExpandedCount = 0;
-    const MAX_AUTO_EXPAND = 12;
-    for (const trigger of Array.from(
-      liveRoot.querySelectorAll<HTMLElement>("[aria-expanded='false']"),
-    )) {
-      if (autoExpandedCount >= MAX_AUTO_EXPAND) break;
-      if (!isLiveElementVisible(trigger, win)) continue;
-      if (trigger.closest(NAV_CHROME_SELECTOR)) continue;
-      if (trigger.getAttribute("aria-haspopup")) continue;
-
-      const controlsId = trigger.getAttribute("aria-controls");
-      const panel = controlsId ? liveRoot.ownerDocument.getElementById(controlsId) : null;
-      if (panel && liveRoot.contains(panel) && !panel.closest(NAV_CHROME_SELECTOR)) {
-        mark(panel, "data-mg-expand-panel");
-        allowedExpandedPanels.add(panel);
-        for (const child of Array.from(panel.querySelectorAll("*"))) {
-          allowedExpandedPanels.add(child);
-        }
-        autoExpandedCount += 1;
-      } else {
-        // React/SPA accordions that only mount children when clicked:
-        // temporarily click to reveal if it looks like an in-article disclosure (not a nav link/form)
-        const role = trigger.getAttribute("role");
-        const isSafeToggle =
-          (trigger.tagName === "BUTTON" || role === "button") &&
-          !trigger.closest("form") &&
-          !trigger.closest("header, footer, nav, aside") &&
-          trigger.getAttribute("type") !== "submit";
-        if (isSafeToggle) {
-          try {
-            trigger.click();
-            expandedTriggerButtons.push(trigger);
-            autoExpandedCount += 1;
-          } catch {
-            // Safe ignore
-          }
-        }
-      }
+  for (const det of Array.from(liveRoot.querySelectorAll<HTMLDetailsElement>("details"))) {
+    if (allowedExpandedPanels.has(det)) {
+      mark(det, "data-mg-open-details");
     }
   }
 
-  // 2. Walk live DOM to mark hidden nodes, inner scroll containers, and fixed overlays
+  for (const panel of allowedExpandedPanels) {
+    if (panel instanceof HTMLElement && panel.tagName !== "DETAILS" && !isLiveElementVisible(panel, win)) {
+      mark(panel, "data-mg-expand-panel");
+    }
+  }
+
   const all = [liveRoot, ...Array.from(liveRoot.querySelectorAll("*"))];
   for (const el of all) {
     if (!(el instanceof HTMLElement)) continue;
@@ -386,18 +569,9 @@ function markLiveDomMetadata(
   }
 
   return {
-    expandedTriggerButtons,
     cleanup: () => {
       for (const { el, attr } of touched) {
         el.removeAttribute(attr);
-      }
-      // Re-collapse any live accordion buttons we temporarily opened for capture
-      for (const btn of expandedTriggerButtons) {
-        try {
-          btn.click();
-        } catch {
-          // Safe ignore
-        }
       }
     },
   };
@@ -520,17 +694,21 @@ async function buildCleanPaperHtml(
   const activeRoot = findActiveVisibleArticleRoot(doc, win);
   const visibleTitle = extractVisibleTitle(activeRoot, doc, win);
 
-  const meta = markLiveDomMetadata(activeRoot, win, options.expandDropdowns);
+  // 1. Expand ALL safe in-article dropdowns & wait for React/SPA DOM flush BEFORE marking hidden nodes!
+  const disclosures = await expandLiveDisclosures(activeRoot, win, options.expandDropdowns);
   let clonedArticle: HTMLElement;
+  let visibilityMeta: { cleanup: () => void } | null = null;
   try {
-    // Allow React/Vue/Svelte accordions triggered by click() to flush into the DOM before cloning
-    if (meta.expandedTriggerButtons.length > 0) {
-      await new Promise((resolve) => win.setTimeout(resolve, 120));
-    }
+    visibilityMeta = markLiveVisibilityAndScrollTraps(
+      activeRoot,
+      win,
+      disclosures.allowedExpandedPanels,
+    );
     clonedArticle = activeRoot.cloneNode(true) as HTMLElement;
     inlineLoadedImages(clonedArticle, activeRoot, doc);
   } finally {
-    meta.cleanup();
+    visibilityMeta?.cleanup();
+    disclosures.restore();
   }
 
   applyCloneCleanup(clonedArticle, true);
@@ -546,7 +724,9 @@ async function buildCleanPaperHtml(
 
   // Strip excessive nested layout widths/margins so Clean Paper Mode has crisp, tight book margins
   for (const box of Array.from(
-    clonedArticle.querySelectorAll<HTMLElement>("div, section, main, article"),
+    clonedArticle.querySelectorAll<HTMLElement>(
+      "div, section, main, article, header, footer, figure, p, blockquote",
+    ),
   )) {
     box.removeAttribute("class");
     box.style.removeProperty("width");
@@ -603,20 +783,24 @@ async function buildCleanPaperHtml(
 <base href="${baseHref.replace(/"/g, "&quot;")}" />
 <title>${DOMPurify.sanitize(visibleTitle)}</title>
 <style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
   html, body {
     margin: 0;
     padding: 0;
     background: #fffdf8;
     color: #1f2328;
     font-family: Georgia, Cambria, "Times New Roman", serif;
-    font-size: 17.5px;
-    line-height: 1.82;
+    font-size: 16.5px;
+    line-height: 1.74;
     user-select: text;
   }
   .mg-paper {
-    max-width: 652px;
+    width: 100%;
+    max-width: 660px;
     margin: 0 auto;
-    padding: 44px 44px 64px;
+    padding: 34px 36px 52px;
   }
   .mg-kicker {
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
@@ -695,6 +879,77 @@ async function buildCleanPaperHtml(
   return { title: visibleTitle, html };
 }
 
+/**
+ * Measures the true horizontal reading column strictly from leaf prose & media elements
+ * inside `activeRoot` (ignoring full-width layout wrappers like `<main>` / `<article>`
+ * and ignoring sidebars), so Exact Visual Snapshot crops tightly with crisp book margins!
+ */
+function measureExactContentColumn(
+  activeRoot: HTMLElement,
+  doc: Document,
+  win: Window,
+  realViewportWidth: number,
+): { cropShiftX: number; frozenWidth: number } {
+  const leafSelector =
+    "h1, h2, h3, h4, h5, h6, p, pre, blockquote, table, details, summary, img, figure, li";
+  const textTags = new Set(["H1", "H2", "H3", "H4", "H5", "H6", "P", "LI", "BLOCKQUOTE", "SUMMARY"]);
+
+  const allBounds: Array<{ left: number; right: number; width: number }> = [];
+  for (const el of Array.from(activeRoot.querySelectorAll(leafSelector))) {
+    if (!isLiveElementVisible(el, win)) continue;
+    if (el.closest(NAV_CHROME_SELECTOR) || el.closest(FLOATING_POPOVER_SELECTOR)) continue;
+    let r = el.getBoundingClientRect();
+    if (r.width < 12 || r.height < 8) continue;
+
+    // If a centered heading/paragraph spans > 860px (full-width box), tighten to its actual text range!
+    if (textTags.has(el.tagName) && r.width > 860 && typeof doc.createRange === "function") {
+      try {
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        const rr = range.getBoundingClientRect();
+        if (rr.width >= 24 && rr.width < r.width) {
+          r = rr;
+        }
+      } catch {
+        // Ignore in headless environments
+      }
+    }
+
+    const left = Math.max(0, r.left);
+    const right = Math.min(realViewportWidth, r.right);
+    const width = right - left;
+    if (width >= 12) {
+      allBounds.push({ left, right, width });
+    }
+  }
+
+  // Prefer normal reading-column elements over stray full-bleed viewport-spanning wrappers
+  const columnBounds = allBounds.filter((b) => b.width < realViewportWidth * 0.86);
+  const effectiveBounds = columnBounds.length >= 2 ? columnBounds : allBounds;
+
+  if (effectiveBounds.length === 0) {
+    return { cropShiftX: 0, frozenWidth: Math.min(1360, realViewportWidth) };
+  }
+
+  let minContentLeft = realViewportWidth;
+  let maxContentRight = 0;
+  for (const b of effectiveBounds) {
+    if (b.left < minContentLeft) minContentLeft = b.left;
+    if (b.right > maxContentRight) maxContentRight = b.right;
+  }
+
+  const contentSpan = maxContentRight - minContentLeft;
+  const padX = 34;
+  if (contentSpan >= 260 && realViewportWidth - contentSpan > 60) {
+    const cropShiftX = Math.max(0, Math.floor(minContentLeft - padX));
+    const rightEdge = Math.min(realViewportWidth, Math.ceil(maxContentRight + padX));
+    const frozenWidth = Math.max(560, Math.min(1360, rightEdge - cropShiftX));
+    return { cropShiftX, frozenWidth };
+  }
+
+  return { cropShiftX: 0, frozenWidth: Math.min(1360, realViewportWidth) };
+}
+
 async function buildExactVisualHtml(
   doc: Document,
   win: Window,
@@ -707,44 +962,29 @@ async function buildExactVisualHtml(
   const title = extractVisibleTitle(activeRoot, doc, win);
   const baseHref = doc.location.href;
 
-  // Measure horizontal bounds of real visible content so giant blank left/right viewport gutters are trimmed
-  let minContentLeft = realViewportWidth;
-  let maxContentRight = 0;
-  for (const el of Array.from(
-    doc.body.querySelectorAll("h1, h2, h3, p, article, main, pre, blockquote, table, details, img"),
-  )) {
-    if (!isLiveElementVisible(el, win)) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width < 12 || r.height < 8) continue;
-    if (r.left >= 0 && r.left < minContentLeft) minContentLeft = r.left;
-    if (r.right <= realViewportWidth + 4 && r.right > maxContentRight) maxContentRight = r.right;
-  }
-
-  let cropShiftX = 0;
-  let frozenWidth = Math.min(2400, realViewportWidth);
-  const contentSpan = maxContentRight - minContentLeft;
-  // Trim outer blank gutters when the page leaves > 180px of empty space on left & right combined
-  if (contentSpan >= 420 && realViewportWidth - contentSpan > 180) {
-    const padX = 48;
-    cropShiftX = Math.max(0, Math.floor(minContentLeft - padX));
-    frozenWidth = Math.min(2400, Math.max(740, Math.ceil(contentSpan + padX * 2)));
-  }
-
-  // Only expand in-article dropdowns strictly inside the active visible reading root!
-  const meta = markLiveDomMetadata(doc.body, win, false);
-  const activeAccordionMeta = options.expandDropdowns
-    ? markLiveDomMetadata(activeRoot, win, true)
-    : null;
+  // 1. Expand ALL safe in-article dropdowns strictly inside `activeRoot` & await React flush FIRST!
+  const disclosures = await expandLiveDisclosures(activeRoot, win, options.expandDropdowns);
   let clonedBody: HTMLElement;
+  let visibilityMeta: { cleanup: () => void } | null = null;
+  let cropShiftX = 0;
+  let frozenWidth = Math.min(1360, realViewportWidth);
   try {
-    if (activeAccordionMeta && activeAccordionMeta.expandedTriggerButtons.length > 0) {
-      await new Promise((resolve) => win.setTimeout(resolve, 140));
-    }
+    // 2. Measure true leaf reading column bounds AFTER expansion so nothing is clipped and gutters are trimmed tightly
+    const measured = measureExactContentColumn(activeRoot, doc, win, realViewportWidth);
+    cropShiftX = measured.cropShiftX;
+    frozenWidth = measured.frozenWidth;
+
+    // 3. Stamp hidden nodes & scroll traps AFTER expanded dropdowns are mounted and visible
+    visibilityMeta = markLiveVisibilityAndScrollTraps(
+      doc.body,
+      win,
+      disclosures.allowedExpandedPanels,
+    );
     clonedBody = doc.body.cloneNode(true) as HTMLElement;
     inlineLoadedImages(clonedBody, doc.body, doc);
   } finally {
-    activeAccordionMeta?.cleanup();
-    meta.cleanup();
+    visibilityMeta?.cleanup();
+    disclosures.restore();
   }
 
   // Unlock 100vh inner scroll traps, expand dropdowns, remove floating fixed overlays & popovers
@@ -833,7 +1073,7 @@ export async function captureCurrentPage(options: CaptureOptions): Promise<ClipP
       sourceUrl: document.location.href,
       captureMode: "clean-paper",
       clutterStripped: options.stripClutter,
-      frozenWidth: 740,
+      frozenWidth: 660,
       html,
       assets: {},
     };
