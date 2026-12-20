@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { extractDomWordSpans, type TextWordSpan } from "../ink/UnderlineTextMatcher";
+import { isPageHydrated, markPageHydrated } from "../motion/motionEngine";
 
 interface WebSnapshotViewProps {
   pageId: string;
@@ -9,6 +10,8 @@ interface WebSnapshotViewProps {
   zoomScale: number;
   selectable: boolean;
   sliceOffsetY?: number;
+  /** True for paginated web slices (including Page 1!) — locks exact height so pages NEVER overlap */
+  isPaginatedSlice?: boolean;
   /** Viewport visibility — offscreen pages stay unmounted so 100+ split pages stay 60fps */
   isVisible?: boolean;
   /** True for the primary page currently in focus in the viewport */
@@ -58,6 +61,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
   zoomScale,
   selectable,
   sliceOffsetY = 0,
+  isPaginatedSlice = false,
   isVisible = true,
   isFocused = true,
   isScrollingFast = false,
@@ -77,12 +81,14 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
 
   const cacheKey = makeHtmlCacheKey(html, frozenWidth);
   const cachedEntry = cachedFullSpans.get(cacheKey);
+  const pageHydrationKey = `${pageId}:${cacheKey}`;
+  const alreadyLoadedOnce = isPageHydrated(pageHydrationKey);
 
   // Once mounted while visible and settled, stay mounted while still visible (avoid flicker)
   const [shouldMountIframe, setShouldMountIframe] = useState<boolean>(
-    () => isVisible && !isScrollingFast,
+    () => isVisible && (!isScrollingFast || alreadyLoadedOnce),
   );
-  const [iframeReady, setIframeReady] = useState<boolean>(false);
+  const [iframeReady, setIframeReady] = useState<boolean>(() => alreadyLoadedOnce);
   const [innerDocHeight, setInnerDocHeight] = useState<number>(() =>
     Math.max(frameHeight, sliceOffsetY + frameHeight, cachedEntry?.measuredHeight ?? 0),
   );
@@ -100,11 +106,10 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
     onWordSpansExtracted(pageId, sliced);
   }, [cacheKey, frameHeight, onWordSpansExtracted, pageId, sliceOffsetY]);
 
-  // Viewport virtualization + Scroll-Settle gate
+  // Viewport virtualization + Scroll-Settle gate (never re-animates pages already loaded!)
   useEffect(() => {
     if (!isVisible) {
       setShouldMountIframe(false);
-      setIframeReady(false);
       loadedRef.current = false;
       return;
     }
@@ -188,7 +193,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
     if (!doc || !doc.body) return;
 
     const existing = cachedFullSpans.get(cacheKey);
-    if (existing && sliceOffsetY > 0) {
+    if (existing && (isPaginatedSlice || sliceOffsetY > 0)) {
       // Paginated slice already has full doc spans cached — zero redundant DOM walk!
       setInnerDocHeight(existing.measuredHeight);
       return;
@@ -218,7 +223,9 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
     );
     setInnerDocHeight(measured);
 
-    if (sliceOffsetY === 0 && Math.abs(measured - frameHeight) > 8) {
+    // CRITICAL: NEVER resize paginated slices (including Page 1 where sliceOffsetY === 0!)
+    // so Page 1 never stretches behind Page 2!
+    if (!isPaginatedSlice && sliceOffsetY === 0 && Math.abs(measured - frameHeight) > 8) {
       onMeasuredHeight(pageId, measured);
     }
 
@@ -231,7 +238,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
       cachedFullSpans.set(cacheKey, { spans, measuredHeight: measured });
 
       const shifted =
-        sliceOffsetY > 0
+        isPaginatedSlice || sliceOffsetY > 0
           ? spans
               .map((s) => ({
                 ...s,
@@ -241,37 +248,52 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
           : spans;
       onWordSpansExtracted(pageId, shifted);
     }
-  }, [cacheKey, frameHeight, frozenWidth, onMeasuredHeight, onWordSpansExtracted, pageId, sliceOffsetY]);
+  }, [
+    cacheKey,
+    frameHeight,
+    frozenWidth,
+    isPaginatedSlice,
+    onMeasuredHeight,
+    onWordSpansExtracted,
+    pageId,
+    sliceOffsetY,
+  ]);
 
   useEffect(() => {
-    if (!loadedRef.current || !shouldMountIframe || sliceOffsetY > 0) return;
+    if (!loadedRef.current || !shouldMountIframe || isPaginatedSlice || sliceOffsetY > 0) return;
     const id = window.setTimeout(measureAndExtract, 140);
     return () => window.clearTimeout(id);
-  }, [zoomScale, measureAndExtract, shouldMountIframe, sliceOffsetY]);
+  }, [zoomScale, measureAndExtract, shouldMountIframe, isPaginatedSlice, sliceOffsetY]);
 
   const handleLoad = () => {
     loadedRef.current = true;
     attachIframeInteractionBridges();
     measureAndExtract();
+    const markDone = () => {
+      markPageHydrated(pageHydrationKey);
+      setIframeReady(true);
+    };
     const doc = iframeRef.current?.contentDocument;
     if (doc?.fonts?.ready) {
       void doc.fonts.ready.then(() => {
         measureAndExtract();
-        setIframeReady(true);
+        markDone();
       });
     } else {
-      setIframeReady(true);
+      markDone();
     }
     window.setTimeout(() => {
       measureAndExtract();
-      setIframeReady(true);
-    }, 180);
+      markDone();
+    }, 150);
   };
 
   const renderedIframeH = Math.max(frameHeight + sliceOffsetY, innerDocHeight);
-  // Skeleton handoff shimmer plays ONLY on the focused visible page while landing/loading (never on 100 offscreen pages!)
-  const showAnimatedSkeleton = isVisible && isFocused && (!shouldMountIframe || !iframeReady);
-  const showQuietPlaceholder = isVisible && !isFocused && (!shouldMountIframe || !iframeReady);
+  // Skeleton handoff shimmer plays ONLY on first-ever load of the focused visible page —
+  // NEVER replays or flashes gray once already loaded!
+  const needsInitialHandoff = !alreadyLoadedOnce && (!shouldMountIframe || !iframeReady);
+  const showAnimatedSkeleton = isVisible && isFocused && needsInitialHandoff;
+  const showQuietPlaceholder = isVisible && !shouldMountIframe && !showAnimatedSkeleton;
 
   return (
     <div
@@ -282,6 +304,7 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
         overflow: "hidden",
         position: "relative",
         pointerEvents: selectable ? "auto" : "none",
+        background: "#ffffff",
       }}
     >
       {shouldMountIframe && (
@@ -295,7 +318,13 @@ export const WebSnapshotView: React.FC<WebSnapshotViewProps> = ({
           sandbox="allow-same-origin"
           scrolling="no"
           onLoad={handleLoad}
-          className={`web-snapshot-iframe ${iframeReady ? "web-snapshot-iframe--ready" : ""}`}
+          className={
+            alreadyLoadedOnce
+              ? "web-snapshot-iframe"
+              : iframeReady
+                ? "web-snapshot-iframe web-snapshot-iframe--ready"
+                : "web-snapshot-iframe web-snapshot-iframe--pending"
+          }
           style={{
             width: frozenWidth,
             height: renderedIframeH,

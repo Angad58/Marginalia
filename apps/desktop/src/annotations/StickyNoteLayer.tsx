@@ -12,6 +12,7 @@ import {
   type StickyNote,
   type TextHighlight,
 } from "@marginalia/shared";
+import { computeVelocityTilt } from "../motion/motionEngine";
 import { STICKY_PALETTE, type ThemeMode } from "../state/studioState";
 import { MiniInkPad } from "./MiniInkPad";
 
@@ -140,7 +141,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
 
     const vx = e.clientX - drag.lastClientX;
     drag.lastClientX = e.clientX;
-    setDragTilt({ id: sticky.id, deg: Math.max(-3.6, Math.min(3.6, vx * 0.22)) });
+    setDragTilt({ id: sticky.id, deg: computeVelocityTilt(vx, 3.0) });
 
     const dxScreen = e.clientX - drag.startClientX;
     const dyScreen = e.clientY - drag.startClientY;
@@ -333,12 +334,13 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = ({
 
           const sketchMode = sketchIds.has(sticky.id);
           const isLinking = linkingStickyId === sticky.id;
-          const tiltDeg = dragTilt?.id === sticky.id ? dragTilt.deg : 0;
+          const isTilting = dragTilt?.id === sticky.id;
+          const tiltDeg = isTilting ? dragTilt.deg : 0;
 
           return (
             <div
               key={sticky.id}
-              className={`sticky-note-card ${isLinking ? "sticky-note-card--linking" : ""}`}
+              className={`sticky-note-card ${isLinking ? "sticky-note-card--linking" : ""} ${isTilting ? "sticky-note-card--tilting" : ""}`}
               style={{
                 left: screenLeft,
                 top: screenTop,

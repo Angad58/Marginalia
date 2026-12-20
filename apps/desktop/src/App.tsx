@@ -45,7 +45,7 @@ import { HighlightsDrawer } from "./components/HighlightsDrawer";
 import { ThemePicker } from "./components/ThemePicker";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import {
-  computeParagraphAwarePageBreaks,
+  computeParagraphAwarePageBreaksAsync,
   extractDocumentBlocks,
   splitFrameAndAnnotations,
 } from "./documents/pageSplitter";
@@ -486,7 +486,22 @@ export function App() {
       setPdfPageBaseScales({});
       setSnapshotHtml(bundle.snapshotHtml);
       snapshotHtmlRef.current = bundle.snapshotHtml;
-      nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
+      nextFrames = bundle.frames.length > 0 ? bundle.frames.map((f) => ({ ...f })) : INITIAL_DEMO_FRAMES;
+      // Self-heal any previously saved web-slice whose height stretched over the next page slice
+      for (let i = 0; i < nextFrames.length - 1; i++) {
+        const cur = nextFrames[i]!;
+        const nxt = nextFrames[i + 1]!;
+        if (
+          cur.contentKind === "web-slice" &&
+          nxt.contentKind === "web-slice" &&
+          typeof cur.sliceOffsetY === "number" &&
+          typeof nxt.sliceOffsetY === "number" &&
+          nxt.sliceOffsetY > cur.sliceOffsetY &&
+          cur.height > nxt.sliceOffsetY - cur.sliceOffsetY + 24
+        ) {
+          cur.height = Math.max(180, Math.round(nxt.sliceOffsetY - cur.sliceOffsetY));
+        }
+      }
     } else {
       setPdfDoc((prev) => {
         void prev?.cleanup();
@@ -596,7 +611,7 @@ export function App() {
     };
   }, [hydrateDocumentIntoReader, refreshLibraryList]);
 
-  // Automatic local debounced persistence on every edit or camera move (when inside reader)
+  // 1. Debounced local save when document content or annotations actually change
   useEffect(() => {
     if (!hydrated || activeView !== "reader") return;
     dirtyRef.current = true;
@@ -608,7 +623,7 @@ export function App() {
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       void flushCurrentDocumentNow();
-    }, 360);
+    }, 420);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -619,7 +634,6 @@ export function App() {
   }, [
     activeView,
     boardMode,
-    camera,
     docMeta,
     flushCurrentDocumentNow,
     frames,
@@ -628,6 +642,19 @@ export function App() {
     pdfBytes,
     snapshotHtml,
   ]);
+
+  // 2. Silent background camera persistence — NEVER triggers setSaveState/re-renders during scrolling!
+  useEffect(() => {
+    if (!hydrated || activeView !== "reader") return;
+    dirtyRef.current = true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushCurrentDocumentNow();
+    }, 950);
+  }, [activeView, camera, flushCurrentDocumentNow, hydrated]);
 
   // Flush immediately if user hides/closes tab or window
   useEffect(() => {
@@ -1691,47 +1718,54 @@ export function App() {
     });
 
     window.requestAnimationFrame(() => {
-      try {
-        const { blocks, totalHeight } = extractDocumentBlocks(
-          doc,
-          targetFrame.extraFrozenWidth ?? targetFrame.width,
-        );
-        const slices = computeParagraphAwarePageBreaks(blocks, totalHeight, 1020, 480);
-        if (slices.length <= 1) {
-          setStatusHint("This article already fits on a single page");
-          window.setTimeout(() => setStatusHint(null), 2200);
-          return;
+      void (async () => {
+        try {
+          const { blocks, totalHeight } = extractDocumentBlocks(
+            doc,
+            targetFrame.extraFrozenWidth ?? targetFrame.width,
+          );
+          const slices = await computeParagraphAwarePageBreaksAsync(
+            blocks,
+            totalHeight,
+            1020,
+            480,
+          );
+          if (slices.length <= 1) {
+            setStatusHint("This article already fits on a single page");
+            window.setTimeout(() => setStatusHint(null), 2200);
+            return;
+          }
+
+          const otherFrames = curFrames.filter((f) => f.id !== targetFrame.id);
+          const res = splitFrameAndAnnotations(
+            targetFrame,
+            otherFrames,
+            slices,
+            historyPresentRef.current.strokes,
+            historyPresentRef.current.highlights,
+            historyPresentRef.current.stickies,
+          );
+
+          setFrames(res.frames);
+          setDocMeta((prev) => ({
+            ...prev,
+            pageCount: res.frames.length,
+            updatedAt: new Date().toISOString(),
+          }));
+          setHistory((prev) =>
+            pushHistory(prev, {
+              strokes: res.strokes,
+              highlights: res.highlights,
+              stickies: res.stickies,
+            }),
+          );
+          setDismissNoteSignal((n) => n + 1);
+          setStatusHint(`Divided cleanly into ${slices.length} pages (no cut paragraphs)`);
+          window.setTimeout(() => setStatusHint(null), 2600);
+        } finally {
+          window.setTimeout(() => setHandoffState(null), 120);
         }
-
-        const otherFrames = curFrames.filter((f) => f.id !== targetFrame.id);
-        const res = splitFrameAndAnnotations(
-          targetFrame,
-          otherFrames,
-          slices,
-          historyPresentRef.current.strokes,
-          historyPresentRef.current.highlights,
-          historyPresentRef.current.stickies,
-        );
-
-        setFrames(res.frames);
-        setDocMeta((prev) => ({
-          ...prev,
-          pageCount: res.frames.length,
-          updatedAt: new Date().toISOString(),
-        }));
-        setHistory((prev) =>
-          pushHistory(prev, {
-            strokes: res.strokes,
-            highlights: res.highlights,
-            stickies: res.stickies,
-          }),
-        );
-        setDismissNoteSignal((n) => n + 1);
-        setStatusHint(`Divided cleanly into ${slices.length} pages (no cut paragraphs)`);
-        window.setTimeout(() => setStatusHint(null), 2600);
-      } finally {
-        window.setTimeout(() => setHandoffState(null), 160);
-      }
+      })();
     });
   }, []);
   splitPagesRef.current = handleSplitContinuousIntoPages;
@@ -2302,7 +2336,10 @@ export function App() {
               )}
             </div>
 
-            {docMeta.source === "web" && frames.some((f) => !f.sliceOffsetY && f.height > 1250) && (
+            {docMeta.source === "web" &&
+              frames.some(
+                (f) => f.contentKind !== "web-slice" && !f.sliceOffsetY && f.height > 1250,
+              ) && (
               <button
                 type="button"
                 className="chrome-btn"

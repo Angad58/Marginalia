@@ -1,7 +1,9 @@
 mod bridge;
+mod paginator;
 mod search;
 mod storage;
 
+use paginator::{ContentBlock, PageSlice};
 use search::RustSearchHit;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -89,6 +91,16 @@ fn search_library(library_dir: String, query: String) -> Vec<RustSearchHit> {
     search::search_library_bundles(&PathBuf::from(library_dir), &query)
 }
 
+#[tauri::command]
+fn compute_page_breaks(
+    blocks: Vec<ContentBlock>,
+    total_height: f64,
+    target_height: f64,
+    min_page_height: f64,
+) -> Vec<PageSlice> {
+    paginator::compute_paragraph_aware_breaks(&blocks, total_height, target_height, min_page_height)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -102,7 +114,8 @@ pub fn run() {
             load_document_bundle,
             list_library_documents,
             delete_document_bundle,
-            search_library
+            search_library,
+            compute_page_breaks
         ])
         .run(tauri::generate_context!())
         .expect("error while running Marginalia");

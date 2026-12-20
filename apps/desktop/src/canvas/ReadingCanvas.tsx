@@ -35,6 +35,7 @@ import {
   matchPenUnderlineText,
   type TextWordSpan,
 } from "../ink/UnderlineTextMatcher";
+import { computeVelocityTilt, ScrollSettleGate } from "../motion/motionEngine";
 import type { ActiveTool, BoardMode, PencilMode, ThemeMode } from "../state/studioState";
 
 interface ReadingCanvasProps {
@@ -209,14 +210,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     y: camera.y,
     t: performance.now(),
   });
-  const scrollSettleTimerRef = useRef<number | null>(null);
+  const scrollGateRef = useRef<ScrollSettleGate | null>(null);
+  if (!scrollGateRef.current) scrollGateRef.current = new ScrollSettleGate();
   const [viewportSize, setViewportSize] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight,
   }));
 
-  // Scroll-settle gate: pauses heavy iframe mounts while scrolling fast across many pages,
-  // then hands off cleanly once the user lands on a page (~140ms settle)
+  // Central Motion Engine Scroll-Settle Gate: zero per-frame React state churn!
   useEffect(() => {
     const now = performance.now();
     const prev = lastCamPosRef.current;
@@ -224,23 +225,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const speed = Math.hypot(camera.x - prev.x, camera.y - prev.y) / dt;
     lastCamPosRef.current = { x: camera.x, y: camera.y, t: now };
 
-    if (speed > 0.65) {
-      setIsScrollingFast(true);
-      if (scrollSettleTimerRef.current !== null) {
-        window.clearTimeout(scrollSettleTimerRef.current);
-      }
-      scrollSettleTimerRef.current = window.setTimeout(() => {
-        scrollSettleTimerRef.current = null;
-        setIsScrollingFast(false);
-      }, 140);
-    }
+    scrollGateRef.current?.notifyMotion(
+      speed,
+      () => setIsScrollingFast(true),
+      () => setIsScrollingFast(false),
+    );
   }, [camera.x, camera.y]);
 
   useEffect(() => {
     return () => {
-      if (scrollSettleTimerRef.current !== null) {
-        window.clearTimeout(scrollSettleTimerRef.current);
-      }
+      scrollGateRef.current?.dispose();
     };
   }, []);
 
@@ -1488,7 +1482,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     if (!rect) return;
     const vx = e.clientX - drag.lastClientX;
     drag.lastClientX = e.clientX;
-    const tiltDeg = Math.max(-2.8, Math.min(2.8, vx * 0.14));
+    const tiltDeg = computeVelocityTilt(vx, 2.6);
     setDraggingFrameTilt({ frameId: drag.frameId, deg: tiltDeg });
     const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, cameraRef.current);
     onMoveFrame(
@@ -1534,8 +1528,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const bottom = (frame.y + frame.height) * camera.scale + camera.y;
     const left = frame.x * camera.scale + camera.x;
     const right = (frame.x + frame.width) * camera.scale + camera.x;
-    const padY = viewportSize.h * 0.45;
-    const padX = viewportSize.w * 0.35;
+    const padY = viewportSize.h * 0.9;
+    const padX = viewportSize.w * 0.45;
     return (
       bottom >= -padY &&
       top <= viewportSize.h + padY &&
@@ -1722,7 +1716,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           const visible = isFrameVisible(frame);
 
           const isFocused = frame.id === focusedFrameId;
-          const tiltDeg = draggingFrameTilt?.frameId === frame.id ? draggingFrameTilt.deg : 0;
+          const isTilting = draggingFrameTilt?.frameId === frame.id;
+          const tiltDeg = isTilting ? draggingFrameTilt.deg : 0;
 
           return (
             <div
@@ -1731,7 +1726,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 if (node) pageElRefs.current.set(frame.id, node);
                 else pageElRefs.current.delete(frame.id);
               }}
-              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isSelectMode ? "paper-frame--selectable" : ""}`}
+              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isTilting ? "paper-frame--tilting" : ""} ${isSelectMode ? "paper-frame--selectable" : ""}`}
               style={{
                 left: screenLeft,
                 top: screenTop,
@@ -1802,6 +1797,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
+                  isPaginatedSlice={frame.contentKind === "web-slice"}
                   isVisible={visible}
                   isFocused={isFocused}
                   isScrollingFast={isScrollingFast}
@@ -1838,6 +1834,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   zoomScale={camera.scale}
                   selectable={isSelectMode}
                   sliceOffsetY={frame.sliceOffsetY ?? 0}
+                  isPaginatedSlice={frame.contentKind === "web-slice"}
                   isVisible={visible}
                   isFocused={isFocused}
                   isScrollingFast={isScrollingFast}

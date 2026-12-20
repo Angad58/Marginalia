@@ -155,6 +155,32 @@ export function computeParagraphAwarePageBreaks(
 }
 
 /**
+ * Native-first pagination entrypoint: runs compiled Rust `compute_page_breaks`
+ * when running inside the Tauri desktop app, with zero-overhead pure TS fallback in dev browser.
+ */
+export async function computeParagraphAwarePageBreaksAsync(
+  blocks: ContentBlock[],
+  totalHeight: number,
+  targetHeight = 1040,
+  minPageHeight = 520,
+): Promise<PageSlice[]> {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<PageSlice[]>("compute_page_breaks", {
+        blocks,
+        totalHeight,
+        targetHeight,
+        minPageHeight,
+      });
+    } catch {
+      // Fallback cleanly to identical JS algorithm
+    }
+  }
+  return computeParagraphAwarePageBreaks(blocks, totalHeight, targetHeight, minPageHeight);
+}
+
+/**
  * Extracts atomic paragraph/heading/media blocks from a rendered HTML iframe document
  * normalized to `frozenWidth` coordinates so page breaks align pixel-for-pixel.
  */
