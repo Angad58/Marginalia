@@ -2614,3 +2614,441 @@ body,
   background: var(--chrome-hover);
   color: var(--chrome-text);
 }
+
+
+/* Clickable Marginalia Brand -> Home Library */
+.brand-mark--btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 4px 7px 4px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.brand-mark--btn:hover {
+  background: var(--chrome-hover);
+}
+
+.brand-mark--btn:active {
+  transform: scale(0.98);
+}
+
+.home-brand-block {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.brand-nib--lg {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 17px;
+}
+
+.bookshelf-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bookshelf-back-btn--active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Home Library Batch Select & Delete Bar */
+.bookshelf-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--accent);
+  flex-wrap: wrap;
+}
+
+.bookshelf-select-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--chrome-text);
+}
+
+.bookshelf-select-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bookshelf-danger-btn {
+  appearance: none;
+  border: 1px solid #c83e37;
+  background: #c83e37;
+  color: #ffffff;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bookshelf-danger-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.book-card--selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.book-select-check {
+  color: var(--chrome-muted);
+  display: inline-flex;
+  align-items: center;
+}
+
+.book-select-check--checked {
+  color: var(--accent);
+}
+
+/* Canvas Annotation Select & Delete Overlay */
+.selection-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.selection-outline-box {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
+.selection-action-bar {
+  position: absolute;
+  z-index: 36;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+}
+
+.selection-count-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--chrome-muted);
+  padding: 0 5px;
+}
+
+.selection-action-btn {
+  appearance: none;
+  border: none;
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.selection-action-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.selection-action-btn--danger {
+  background: rgba(200, 62, 55, 0.14);
+  color: #c83e37;
+}
+
+.selection-action-btn--danger:hover {
+  background: #c83e37;
+  color: #ffffff;
+}
+
+/* Export PDF Popover Menu */
+.export-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.export-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 288px;
+  border-radius: 13px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  overflow: hidden;
+  z-index: 60;
+}
+
+.export-menu-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 3px;
+}
+
+.export-menu-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--chrome-text);
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+}
+
+.export-menu-item:hover {
+  background: var(--chrome-hover);
+}
+
+.export-menu-item strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.export-menu-item span {
+  font-size: 11px;
+  color: var(--chrome-muted);
+}
+
+/* 100% Full Library Backup & Import Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: rgba(12, 14, 18, 0.56);
+  backdrop-filter: blur(5px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.backup-modal-card {
+  width: 100%;
+  max-width: 540px;
+  border-radius: 16px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.backup-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.backup-modal-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--accent);
+}
+
+.backup-modal-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--chrome-text);
+}
+
+.backup-modal-title p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--chrome-muted);
+}
+
+.backup-modal-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.backup-section {
+  border: 1px solid var(--chrome-border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--desk-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.backup-section h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--chrome-text);
+}
+
+.backup-section-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--chrome-muted);
+}
+
+.backup-section-desc code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+}
+
+.backup-secondary-btn {
+  appearance: none;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-bg-solid);
+  color: var(--chrome-text);
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.backup-secondary-btn:hover {
+  border-color: var(--accent);
+}
+
+.backup-preview-box {
+  width: 100%;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--chrome-bg-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-preview-head strong {
+  font-size: 12.5px;
+  color: var(--chrome-text);
+}
+
+.backup-preview-head span {
+  font-size: 11px;
+  color: var(--chrome-muted);
+}
+
+.backup-preview-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.backup-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.backup-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--chrome-text);
+  cursor: pointer;
+}
+
+.backup-mode-option input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.backup-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-alert {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.backup-alert--ok {
+  background: rgba(61, 153, 112, 0.14);
+  border: 1px solid rgba(61, 153, 112, 0.4);
+  color: var(--chrome-text);
+}
+
+.backup-alert--err {
+  background: rgba(200, 62, 55, 0.14);
+  border: 1px solid rgba(200, 62, 55, 0.45);
+  color: #c83e37;
+}

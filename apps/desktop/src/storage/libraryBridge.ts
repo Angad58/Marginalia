@@ -208,6 +208,40 @@ export async function listAllDocumentBundles(): Promise<StoredDocumentBundle[]> 
   }
 }
 
+export async function listAllFullDocumentBundles(): Promise<StoredDocumentBundle[]> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const libraryDir = await resolveLibraryDir();
+    try {
+      const metaJsons = await invoke<string[]>("list_library_documents", { libraryDir });
+      const bundles: StoredDocumentBundle[] = [];
+      for (const metaJson of metaJsons) {
+        const meta = JSON.parse(metaJson) as DocumentMeta;
+        const loaded = await loadDocumentBundle(meta.id);
+        if (loaded) {
+          bundles.push(loaded);
+        }
+      }
+      return bundles.sort((a, b) => b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+    } catch {
+      return [];
+    }
+  }
+
+  try {
+    const db = await openIdb();
+    const all = await new Promise<StoredDocumentBundle[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as StoredDocumentBundle[] | undefined) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    return all.sort((a, b) => b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+  } catch {
+    return [];
+  }
+}
+
 export async function deleteDocumentBundle(docId: string): Promise<void> {
   if (isTauriRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -220,6 +254,43 @@ export async function deleteDocumentBundle(docId: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
     tx.objectStore(IDB_STORE).delete(docId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteDocumentBundles(docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  if (isTauriRuntime()) {
+    for (const id of docIds) {
+      await deleteDocumentBundle(id);
+    }
+    return;
+  }
+  const db = await openIdb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    const store = tx.objectStore(IDB_STORE);
+    for (const id of docIds) {
+      store.delete(id);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllDocumentBundles(): Promise<void> {
+  if (isTauriRuntime()) {
+    const all = await listAllDocumentBundles();
+    for (const b of all) {
+      await deleteDocumentBundle(b.meta.id);
+    }
+    return;
+  }
+  const db = await openIdb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

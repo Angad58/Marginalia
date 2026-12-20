@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GripHorizontal, StickyNote as StickyIcon } from "lucide-react";
+import { GripHorizontal, StickyNote as StickyIcon, Trash2 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   clampZoom,
@@ -80,6 +80,7 @@ interface ReadingCanvasProps {
   boardMode: BoardMode;
   onPenDetected: () => void;
   onStatusHint: (msg: string | null) => void;
+  wordSpansMapRef?: React.MutableRefObject<Map<string, TextWordSpan[]>>;
 }
 
 const PALM_REJECTION_WINDOW_MS = 380;
@@ -94,6 +95,47 @@ function makeId(prefix = "s"): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? `${prefix}-${crypto.randomUUID()}`
     : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getStrokeWorldBounds(
+  stroke: InkStroke,
+  framesById: Map<string, PageFrame>,
+): Rect | null {
+  const frame = stroke.space === "page" && stroke.pageId ? framesById.get(stroke.pageId) : null;
+  const ox = frame?.x ?? 0;
+  const oy = frame?.y ?? 0;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  if (stroke.snappedShape) {
+    const s = stroke.snappedShape;
+    minX = Math.min(s.x1, s.x2) + ox;
+    maxX = Math.max(s.x1, s.x2) + ox;
+    minY = Math.min(s.y1, s.y2) + oy;
+    maxY = Math.max(s.y1, s.y2) + oy;
+  } else if (stroke.points.length > 0) {
+    for (const pt of stroke.points) {
+      const wx = pt.x + ox;
+      const wy = pt.y + oy;
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wy < minY) minY = wy;
+      if (wy > maxY) maxY = wy;
+    }
+  } else {
+    return null;
+  }
+
+  const pad = Math.max(6, stroke.size * 1.6);
+  return {
+    x: minX - pad,
+    y: minY - pad,
+    width: Math.max(16, maxX - minX + pad * 2),
+    height: Math.max(14, maxY - minY + pad * 2),
+  };
 }
 
 export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
@@ -132,6 +174,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   boardMode,
   onPenDetected,
   onStatusHint,
+  wordSpansMapRef,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -185,11 +228,76 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     contextAfter?: string;
   } | null>(null);
 
+  // Canvas annotation selection (Select tool V -> click marks/strokes/arrows -> Delete or Add a note)
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
+  const [selectedHighlightIds, setSelectedHighlightIds] = useState<string[]>([]);
+
   useEffect(() => {
     if (!linkingStickyId) {
       setHoverLinkTarget(null);
     }
   }, [linkingStickyId]);
+
+  useEffect(() => {
+    if (activeTool !== "select" || linkingStickyId) {
+      setSelectedStrokeIds([]);
+      setSelectedHighlightIds([]);
+    }
+  }, [activeTool, linkingStickyId]);
+
+  // Keep selection pruned if strokes/highlights are deleted or undone externally
+  useEffect(() => {
+    setSelectedStrokeIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = new Set(strokes.map((s) => s.id));
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [strokes]);
+
+  useEffect(() => {
+    setSelectedHighlightIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = new Set(highlights.map((h) => h.id));
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [highlights]);
+
+  const deleteSelectedAnnotations = useCallback(() => {
+    if (selectedStrokeIds.length === 0 && selectedHighlightIds.length === 0) return;
+    const strokeSet = new Set(selectedStrokeIds);
+    const hlSet = new Set(selectedHighlightIds);
+    // Also remove strokes linked to any selected highlight (and vice-versa)
+    for (const h of highlightsRef.current) {
+      if (hlSet.has(h.id)) {
+        for (const sid of h.linkedStrokeIds) strokeSet.add(sid);
+      } else if (h.linkedStrokeIds.some((sid) => strokeSet.has(sid))) {
+        hlSet.add(h.id);
+      }
+    }
+    onEraseItems(strokeSet, hlSet);
+    setSelectedStrokeIds([]);
+    setSelectedHighlightIds([]);
+    setRecentNoteTarget(null);
+  }, [onEraseItems, selectedHighlightIds, selectedStrokeIds]);
+
+  // Delete / Backspace shortcut to delete selected annotations on canvas
+  useEffect(() => {
+    if (selectedStrokeIds.length === 0 && selectedHighlightIds.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        deleteSelectedAnnotations();
+      } else if (e.key === "Escape") {
+        setSelectedStrokeIds([]);
+        setSelectedHighlightIds([]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteSelectedAnnotations, selectedHighlightIds.length, selectedStrokeIds.length]);
 
   // Quantized debounced zoom for crisp PDF canvas re-rasterization
   const [pdfRenderZoom, setPdfRenderZoom] = useState(() => Math.round(camera.scale * 4) / 4);
@@ -203,9 +311,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     wordSpansByPageRef.current.clear();
   }, [docSource, pdfDoc, snapshotHtml]);
 
-  const handlePdfWordsExtracted = useCallback((pageId: string, spans: TextWordSpan[]) => {
-    wordSpansByPageRef.current.set(pageId, spans);
-  }, []);
+  const handlePdfWordsExtracted = useCallback(
+    (pageId: string, spans: TextWordSpan[]) => {
+      wordSpansByPageRef.current.set(pageId, spans);
+      wordSpansMapRef?.current.set(pageId, spans);
+    },
+    [wordSpansMapRef],
+  );
 
   const getWordSpansForPage = useCallback(
     (pageId: string): TextWordSpan[] => {
@@ -218,14 +330,34 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           const extracted = extractDomWordSpans(el, cameraRef.current.scale);
           if (extracted.length > 0) {
             wordSpansByPageRef.current.set(pageId, extracted);
+            wordSpansMapRef?.current.set(pageId, extracted);
             return extracted;
           }
         }
       }
       return [];
     },
-    [docSource],
+    [docSource, wordSpansMapRef],
   );
+
+  // Keep shared wordSpansMapRef populated for Demo pages too so PDF Export has exact coordinates
+  useEffect(() => {
+    if (!wordSpansMapRef) return;
+    wordSpansMapRef.current.clear();
+    if (docSource !== "demo") return;
+    const id = window.setTimeout(() => {
+      for (const frame of framesRef.current) {
+        const el = pageElRefs.current.get(frame.id);
+        if (!el) continue;
+        const extracted = extractDomWordSpans(el, cameraRef.current.scale);
+        if (extracted.length > 0) {
+          wordSpansByPageRef.current.set(frame.id, extracted);
+          wordSpansMapRef.current.set(frame.id, extracted);
+        }
+      }
+    }, 180);
+    return () => window.clearTimeout(id);
+  }, [docSource, frames, wordSpansMapRef]);
 
   // Palm rejection & active pointer tracking
   const lastPenTimeRef = useRef<number>(0);
@@ -602,7 +734,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     if (!el) return;
     if (
       (e.target as HTMLElement).closest(
-        ".paper-drag-bar, .margin-callout-card, .sticky-note-card, .sticky-folded-tab, .quick-callout-pill",
+        ".paper-drag-bar, .margin-callout-card, .sticky-note-card, .sticky-folded-tab, .quick-callout-pill, .selection-action-bar",
       )
     ) {
       return;
@@ -684,16 +816,62 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       if (activeTool === "select" && !linkingStickyId) {
         const w = screenToWorld(sx, sy, cameraRef.current);
         const hitPage = findPageAtWorldPoint(w.x, w.y, framesRef.current, 8);
-        if (hitPage) {
-          const hitHl = highlightsRef.current.find(
-            (h) =>
-              h.pageId === hitPage.id &&
-              hitTestHighlight(w.x, w.y, h, hitPage.x, hitPage.y, 10),
-          );
-          if (hitHl && hitHl.rects[0]) {
-            const lastRect = hitHl.rects[hitHl.rects.length - 1]!;
-            flashNoteTarget({ pageId: hitHl.pageId, anchorRect: lastRect, highlight: hitHl });
+        const fMap = new Map(framesRef.current.map((f) => [f.id, f]));
+
+        // 1. Hit-test existing highlights/underlines first
+        const hitHl = hitPage
+          ? highlightsRef.current.find(
+              (h) =>
+                h.pageId === hitPage.id &&
+                hitTestHighlight(w.x, w.y, h, hitPage.x, hitPage.y, 10),
+            )
+          : undefined;
+
+        if (hitHl) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            setSelectedHighlightIds((prev) =>
+              prev.includes(hitHl.id) ? prev.filter((id) => id !== hitHl.id) : [...prev, hitHl.id],
+            );
+          } else {
+            setSelectedHighlightIds([hitHl.id]);
+            setSelectedStrokeIds([]);
           }
+          setRecentNoteTarget(null);
+          return;
+        }
+
+        // 2. Hit-test existing ink strokes & pointer arrows
+        const hitRadius = Math.max(10, 12 / cameraRef.current.scale);
+        let hitStroke: InkStroke | undefined;
+        for (let i = strokesRef.current.length - 1; i >= 0; i--) {
+          const s = strokesRef.current[i]!;
+          if (hitTestStroke(w.x, w.y, s, fMap, hitRadius)) {
+            hitStroke = s;
+            break;
+          }
+        }
+
+        if (hitStroke) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            setSelectedStrokeIds((prev) =>
+              prev.includes(hitStroke!.id)
+                ? prev.filter((id) => id !== hitStroke!.id)
+                : [...prev, hitStroke!.id],
+            );
+          } else {
+            setSelectedStrokeIds([hitStroke.id]);
+            setSelectedHighlightIds([]);
+          }
+          setRecentNoteTarget(null);
+          return;
+        }
+
+        // 3. Clicked plain text or empty desk -> clear annotation selection so native text selection works cleanly
+        if (selectedStrokeIds.length > 0 || selectedHighlightIds.length > 0) {
+          setSelectedStrokeIds([]);
+          setSelectedHighlightIds([]);
         }
         return;
       }
@@ -1250,6 +1428,63 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     );
   };
 
+  // Selection boxes & floating Delete / Add-a-note bar in Select Mode (V)
+  const selectionOverlay = useMemo(() => {
+    if (selectedStrokeIds.length === 0 && selectedHighlightIds.length === 0) return null;
+    const boxes: Rect[] = [];
+    const selectedHighlights: TextHighlight[] = [];
+
+    for (const hid of selectedHighlightIds) {
+      const hl = highlights.find((h) => h.id === hid);
+      if (!hl) continue;
+      selectedHighlights.push(hl);
+      const frame = framesById.get(hl.pageId);
+      if (!frame) continue;
+      for (const r of hl.rects) {
+        boxes.push({
+          x: frame.x + r.x - 3,
+          y: frame.y + r.y - 3,
+          width: r.width + 6,
+          height: r.height + 6,
+        });
+      }
+    }
+
+    for (const sid of selectedStrokeIds) {
+      const st = strokes.find((s) => s.id === sid);
+      if (!st) continue;
+      const b = getStrokeWorldBounds(st, framesById);
+      if (b) boxes.push(b);
+    }
+
+    if (boxes.length === 0) return null;
+    const minX = Math.min(...boxes.map((b) => b.x));
+    const minY = Math.min(...boxes.map((b) => b.y));
+    const maxX = Math.max(...boxes.map((b) => b.x + b.width));
+    const centerX = ((minX + maxX) / 2) * camera.scale + camera.x;
+    const topY = minY * camera.scale + camera.y - 44;
+
+    return {
+      boxes,
+      count: selectedStrokeIds.length + selectedHighlightIds.length,
+      singleHighlight:
+        selectedHighlights.length === 1 && selectedStrokeIds.length === 0
+          ? selectedHighlights[0]
+          : null,
+      barLeft: Math.min(window.innerWidth - 220, Math.max(20, centerX - 88)),
+      barTop: Math.min(window.innerHeight - 108, Math.max(66, topY)),
+    };
+  }, [
+    camera.scale,
+    camera.x,
+    camera.y,
+    framesById,
+    highlights,
+    selectedHighlightIds,
+    selectedStrokeIds,
+    strokes,
+  ]);
+
   // Position of the reliable "Add a note" pill beside any freshly created underline or highlight
   const quickPillPos = useMemo(() => {
     if (!recentNoteTarget) return null;
@@ -1397,6 +1632,60 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         onUpdateSticky={onUpdateSticky}
         onDeleteSticky={onDeleteSticky}
       />
+
+      {/* Canvas Select & Delete overlay boxes + floating Delete / Add-a-note bar */}
+      {selectionOverlay && !linkingStickyId && (
+        <>
+          <div className="selection-overlay-layer" aria-hidden="true">
+            {selectionOverlay.boxes.map((b, i) => (
+              <div
+                key={i}
+                className="selection-outline-box"
+                style={{
+                  left: b.x * camera.scale + camera.x,
+                  top: b.y * camera.scale + camera.y,
+                  width: b.width * camera.scale,
+                  height: b.height * camera.scale,
+                }}
+              />
+            ))}
+          </div>
+
+          <div
+            className="selection-action-bar"
+            role="toolbar"
+            aria-label="Selected annotation actions"
+            style={{ left: selectionOverlay.barLeft, top: selectionOverlay.barTop }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span className="selection-count-label">
+              {selectionOverlay.count} selected
+            </span>
+            {selectionOverlay.singleHighlight && (
+              <button
+                type="button"
+                className="selection-action-btn"
+                onClick={() => {
+                  onCreateStickyForHighlight(selectionOverlay.singleHighlight!);
+                  setSelectedHighlightIds([]);
+                }}
+              >
+                <StickyIcon size={13} />
+                <span>Add a note</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="selection-action-btn selection-action-btn--danger"
+              title="Delete selected annotation (Delete / Backspace)"
+              onClick={deleteSelectedAnnotations}
+            >
+              <Trash2 size={13} />
+              <span>Delete</span>
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Reliable one-tap "Add a note" pill beside any underline or highlight */}
       {recentNoteTarget && quickPillPos && !linkingStickyId && (

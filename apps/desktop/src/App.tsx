@@ -4,12 +4,13 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Download,
   ExternalLink,
   FileText,
   FileUp,
   Globe,
+  HardDrive,
   LayoutGrid,
-  Library,
   Maximize2,
   Rows3,
   Search,
@@ -38,6 +39,13 @@ import { HighlightsDrawer } from "./components/HighlightsDrawer";
 import { ThemePicker } from "./components/ThemePicker";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import { loadPdfFromBytes } from "./documents/PdfDocumentEngine";
+import {
+  exportDocumentToPdf,
+  triggerBinaryDownload,
+  type PdfExportMode,
+} from "./export/pdfExporter";
+import type { TextWordSpan } from "./ink/UnderlineTextMatcher";
+import { BackupImportModal } from "./library/BackupImportModal";
 import { BookshelfView, type DocumentJumpTarget } from "./library/BookshelfView";
 import {
   createEmptyHistory,
@@ -54,9 +62,11 @@ import {
   type PencilMode,
   type StoredThemePrefs,
 } from "./state/studioState";
+import type { RestoreResult } from "./storage/backupRestore";
 import {
   base64ToUint8Array,
   deleteDocumentBundle,
+  deleteDocumentBundles,
   getDeviceId,
   getLastOpenedDocId,
   listAllDocumentBundles,
@@ -163,12 +173,25 @@ function formatSwitcherTime(iso: string): string {
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+function safePdfFileName(title: string, suffix = ""): string {
+  const slug = title
+    .replace(/[<>:"/\\|?*]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 72);
+  return `${slug || "Marginalia-Document"}${suffix}.pdf`;
+}
+
 export function App() {
   const initialPrefs = loadInitialPrefs();
   const [themeFamily, setThemeFamily] = useState<ThemeFamilyId>(initialPrefs.family);
   const [appearance, setAppearance] = useState<ThemeAppearance>(initialPrefs.appearance);
   const [dockEdge, setDockEdge] = useState<DockEdge>(initialPrefs.dockEdge);
   const [boardMode, setBoardMode] = useState<BoardMode>("continuous");
+
+  // Home (Library) is the main page; clicking Marginalia on the top-left returns here anytime
+  const [activeView, setActiveView] = useState<"home" | "reader">("home");
+  const [hasActiveSession, setHasActiveSession] = useState(false);
 
   const [docMeta, setDocMeta] = useState<DocumentMeta>(makeDemoMeta);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -180,8 +203,9 @@ export function App() {
   const [hydrated, setHydrated] = useState(false);
 
   const [libraryBundles, setLibraryBundles] = useState<StoredDocumentBundle[]>([]);
-  const [bookshelfOpen, setBookshelfOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
 
   const [camera, setCamera] = useState<CameraState>(() =>
@@ -218,6 +242,8 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const wordSpansMapRef = useRef<Map<string, TextWordSpan[]>>(new Map());
 
   // Live refs so flushCurrentDocumentNow() always captures the exact current document before switching or clipping
   const docMetaRef = useRef(docMeta);
@@ -272,17 +298,24 @@ export function App() {
     }
   }, [customHighlightColors, customPenColors]);
 
-  // Close Quick Switcher popover on outside pointer down
+  // Close Quick Switcher or Export popovers on outside pointer down
   useEffect(() => {
-    if (!switcherOpen) return;
+    if (!switcherOpen && !exportMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+      if (switcherOpen && switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
         setSwitcherOpen(false);
+      }
+      if (
+        exportMenuOpen &&
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportMenuOpen(false);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [switcherOpen]);
+  }, [exportMenuOpen, switcherOpen]);
 
   // Safety guard: never allow Link Mode to hang if the linking sticky is deleted, undone, or cleared
   useEffect(() => {
@@ -316,25 +349,14 @@ export function App() {
     });
   }, []);
 
-  /**
-   * Immediately flushes the currently open document (all ink strokes, underlines,
-   * highlights, sticky notes, page frames, and camera viewState) to local storage.
-   * Always awaited BEFORE switching documents, opening a PDF, or receiving a Chrome clip.
-   */
-  const flushCurrentDocumentNow = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (!hydratedRef.current) return;
-
+  const buildCurrentBundleSnapshot = useCallback((): StoredDocumentBundle => {
     const now = new Date().toISOString();
     const curMeta = docMetaRef.current;
     const curFrames = framesRef.current;
     const curPresent = historyPresentRef.current;
     const curCam = cameraRef.current;
 
-    const snapshot: StoredDocumentBundle = {
+    return {
       meta: { ...curMeta, pageCount: curFrames.length, updatedAt: now },
       frames: curFrames,
       strokes: curPresent.strokes,
@@ -352,7 +374,21 @@ export function App() {
       pdfBytes: pdfBytesRef.current,
       snapshotHtml: snapshotHtmlRef.current,
     };
+  }, []);
 
+  /**
+   * Immediately flushes the currently open document (all ink strokes, underlines,
+   * highlights, sticky notes, page frames, and camera viewState) to local storage.
+   * Always awaited BEFORE switching documents, returning Home, backing up, or receiving a Chrome clip.
+   */
+  const flushCurrentDocumentNow = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!hydratedRef.current || docMetaRef.current.id === "__deleted__") return;
+
+    const snapshot = buildCurrentBundleSnapshot();
     setSaveState("saving");
     try {
       await saveDocumentBundle(snapshot);
@@ -362,18 +398,93 @@ export function App() {
     } catch {
       setSaveState("saved");
     }
-  }, [upsertBundleInLibraryList]);
+  }, [buildCurrentBundleSnapshot, upsertBundleInLibraryList]);
 
-  // Hydrate last opened document & populate Visual Bookshelf library
+  const hydrateDocumentIntoReader = useCallback(async (bundle: StoredDocumentBundle) => {
+    let nextFrames: PageFrame[] = bundle.frames;
+
+    if (bundle.meta.source === "pdf" && bundle.pdfBytes) {
+      const loaded = await loadPdfFromBytes(bundle.meta.id, bundle.pdfBytes);
+      setPdfDoc((prev) => {
+        void prev?.cleanup();
+        return loaded.pdf;
+      });
+      setPdfBytes(bundle.pdfBytes);
+      pdfBytesRef.current = bundle.pdfBytes;
+      setPdfPageBaseScales(loaded.pageBaseScales);
+      setSnapshotHtml(undefined);
+      snapshotHtmlRef.current = undefined;
+      nextFrames = bundle.frames.length === loaded.frames.length ? bundle.frames : loaded.frames;
+    } else if (bundle.meta.source === "web" && bundle.snapshotHtml) {
+      setPdfDoc((prev) => {
+        void prev?.cleanup();
+        return null;
+      });
+      setPdfBytes(undefined);
+      pdfBytesRef.current = undefined;
+      setPdfPageBaseScales({});
+      setSnapshotHtml(bundle.snapshotHtml);
+      snapshotHtmlRef.current = bundle.snapshotHtml;
+      nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
+    } else {
+      setPdfDoc((prev) => {
+        void prev?.cleanup();
+        return null;
+      });
+      setPdfBytes(undefined);
+      pdfBytesRef.current = undefined;
+      setPdfPageBaseScales({});
+      setSnapshotHtml(undefined);
+      snapshotHtmlRef.current = undefined;
+      nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
+    }
+
+    const nextPresent = {
+      strokes: bundle.strokes ?? [],
+      highlights: bundle.highlights ?? [],
+      stickies: bundle.stickies ?? [],
+    };
+    const nextBoardMode: BoardMode = bundle.viewState?.boardMode ?? "continuous";
+    const nextCamera: CameraState = bundle.viewState
+      ? {
+          x: bundle.viewState.cameraX,
+          y: bundle.viewState.cameraY,
+          scale: bundle.viewState.scale,
+        }
+      : computeReadingWidthCamera(nextFrames, window.innerWidth, window.innerHeight, 0.26);
+
+    docMetaRef.current = bundle.meta;
+    framesRef.current = nextFrames;
+    historyPresentRef.current = nextPresent;
+    cameraRef.current = nextCamera;
+    boardModeRef.current = nextBoardMode;
+
+    setDocMeta(bundle.meta);
+    setFrames(nextFrames);
+    setSavedFreeformFrames(null);
+    setBoardMode(nextBoardMode);
+    setLinkingStickyId(null);
+    setHistory(createEmptyHistory(nextPresent));
+    setCamera(nextCamera);
+    return { nextFrames, nextPresent, nextCamera };
+  }, []);
+
+  // Hydrate library & last opened document on startup (lands on Home Library page!)
   useEffect(() => {
     let cancelled = false;
     const targetDocId = getLastOpenedDocId() ?? DEMO_DOC_ID;
 
-    loadDocumentBundle(targetDocId)
-      .then(async (bundle) => {
-        if (cancelled) return;
-        if (!bundle) {
-          // Seed initial demo essay locally so the library & Quick Switcher always start populated
+    (async () => {
+      try {
+        let all = await listAllDocumentBundles();
+        let targetBundle = await loadDocumentBundle(targetDocId);
+
+        if (!targetBundle && all.length > 0) {
+          targetBundle = await loadDocumentBundle(all[0]!.meta.id);
+        }
+
+        if (!targetBundle) {
+          // Very first launch: seed sample essay locally so the Home Library is welcoming
           const demoMeta = makeDemoMeta();
           const initialCam = computeReadingWidthCamera(
             INITIAL_DEMO_FRAMES,
@@ -399,76 +510,34 @@ export function App() {
           };
           await saveDocumentBundle(seedBundle).catch(() => {});
           setLastOpenedDocId(DEMO_DOC_ID);
-          if (!cancelled) {
-            setDocMeta(demoMeta);
-            setFrames(INITIAL_DEMO_FRAMES);
-            setCamera(initialCam);
-            hydratedRef.current = true;
-            setHydrated(true);
-            await refreshLibraryList();
-          }
-          return;
+          targetBundle = seedBundle;
+          all = [seedBundle];
         }
 
-        if (bundle.meta.source === "pdf" && bundle.pdfBytes) {
-          const loaded = await loadPdfFromBytes(bundle.meta.id, bundle.pdfBytes);
-          if (cancelled) return;
-          setPdfDoc(loaded.pdf);
-          setPdfBytes(bundle.pdfBytes);
-          setPdfPageBaseScales(loaded.pageBaseScales);
-          setSnapshotHtml(undefined);
-          setFrames(bundle.frames.length === loaded.frames.length ? bundle.frames : loaded.frames);
-        } else if (bundle.meta.source === "web" && bundle.snapshotHtml) {
-          setPdfDoc(null);
-          setPdfBytes(undefined);
-          setPdfPageBaseScales({});
-          setSnapshotHtml(bundle.snapshotHtml);
-          setFrames(bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES);
-        } else {
-          setPdfDoc(null);
-          setPdfBytes(undefined);
-          setPdfPageBaseScales({});
-          setSnapshotHtml(undefined);
-          setFrames(bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES);
-        }
-
-        setDocMeta(bundle.meta);
-        setHistory(
-          createEmptyHistory({
-            strokes: bundle.strokes ?? [],
-            highlights: bundle.highlights ?? [],
-            stickies: bundle.stickies ?? [],
-          }),
-        );
-
-        if (bundle.viewState) {
-          setCamera({
-            x: bundle.viewState.cameraX,
-            y: bundle.viewState.cameraY,
-            scale: bundle.viewState.scale,
-          });
-          setBoardMode(bundle.viewState.boardMode);
-        }
+        if (cancelled) return;
+        await hydrateDocumentIntoReader(targetBundle);
+        if (cancelled) return;
+        setHasActiveSession(true);
         hydratedRef.current = true;
         setHydrated(true);
-        await refreshLibraryList();
-      })
-      .catch(() => {
+        setLibraryBundles(all);
+      } catch {
         if (!cancelled) {
           hydratedRef.current = true;
           setHydrated(true);
           void refreshLibraryList();
         }
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [refreshLibraryList]);
+  }, [hydrateDocumentIntoReader, refreshLibraryList]);
 
-  // Automatic local debounced persistence on every edit or camera move
+  // Automatic local debounced persistence on every edit or camera move (when inside reader)
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || activeView !== "reader") return;
     dirtyRef.current = true;
     setSaveState("saving");
 
@@ -487,6 +556,7 @@ export function App() {
       }
     };
   }, [
+    activeView,
     boardMode,
     camera,
     docMeta,
@@ -598,16 +668,29 @@ export function App() {
   }, []);
 
   /**
-   * Opens any saved document by ID from the Quick Switcher or Visual Bookshelf/Global Search.
+   * Clicking "Marginalia" on the top-left flushes & auto-saves the active document
+   * and returns cleanly to the Home Library page.
+   */
+  const handleGoHome = useCallback(() => {
+    setSwitcherOpen(false);
+    setExportMenuOpen(false);
+    setLinkingStickyId(null);
+    void flushCurrentDocumentNow().then(() => refreshLibraryList());
+    setActiveView("home");
+  }, [flushCurrentDocumentNow, refreshLibraryList]);
+
+  /**
+   * Opens any saved document by ID from Home Library, Global Search, or Quick Switcher.
    * Always flushes the currently open document first so zero edits are ever lost.
    */
   const openDocumentById = useCallback(
     async (docId: string, jumpTarget?: DocumentJumpTarget) => {
-      setBookshelfOpen(false);
       setSwitcherOpen(false);
+      setExportMenuOpen(false);
 
-      // Same document: jump immediately without reloading
-      if (docId === docMetaRef.current.id) {
+      // Same document already hydrated: switch to reader and jump if needed
+      if (docId === docMetaRef.current.id && hasActiveSession) {
+        setActiveView("reader");
         if (jumpTarget?.highlightId) {
           const hl = historyPresentRef.current.highlights.find(
             (h) => h.id === jumpTarget.highlightId,
@@ -639,7 +722,9 @@ export function App() {
       }
 
       // 1. Flush & save current document BEFORE switching
-      await flushCurrentDocumentNow();
+      if (activeView === "reader") {
+        await flushCurrentDocumentNow();
+      }
 
       // 2. Load target bundle from local storage
       const bundle = await loadDocumentBundle(docId);
@@ -649,59 +734,9 @@ export function App() {
         return;
       }
 
-      let nextFrames: PageFrame[] = bundle.frames;
+      const { nextFrames, nextPresent, nextCamera: baseCamera } =
+        await hydrateDocumentIntoReader(bundle);
 
-      if (bundle.meta.source === "pdf" && bundle.pdfBytes) {
-        const loaded = await loadPdfFromBytes(bundle.meta.id, bundle.pdfBytes);
-        setPdfDoc((prev) => {
-          void prev?.cleanup();
-          return loaded.pdf;
-        });
-        setPdfBytes(bundle.pdfBytes);
-        pdfBytesRef.current = bundle.pdfBytes;
-        setPdfPageBaseScales(loaded.pageBaseScales);
-        setSnapshotHtml(undefined);
-        snapshotHtmlRef.current = undefined;
-        nextFrames = bundle.frames.length === loaded.frames.length ? bundle.frames : loaded.frames;
-      } else if (bundle.meta.source === "web" && bundle.snapshotHtml) {
-        setPdfDoc((prev) => {
-          void prev?.cleanup();
-          return null;
-        });
-        setPdfBytes(undefined);
-        pdfBytesRef.current = undefined;
-        setPdfPageBaseScales({});
-        setSnapshotHtml(bundle.snapshotHtml);
-        snapshotHtmlRef.current = bundle.snapshotHtml;
-        nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
-      } else {
-        setPdfDoc((prev) => {
-          void prev?.cleanup();
-          return null;
-        });
-        setPdfBytes(undefined);
-        pdfBytesRef.current = undefined;
-        setPdfPageBaseScales({});
-        setSnapshotHtml(undefined);
-        snapshotHtmlRef.current = undefined;
-        nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
-      }
-
-      const nextPresent = {
-        strokes: bundle.strokes ?? [],
-        highlights: bundle.highlights ?? [],
-        stickies: bundle.stickies ?? [],
-      };
-      const nextBoardMode: BoardMode = bundle.viewState?.boardMode ?? "continuous";
-      const baseCamera: CameraState = bundle.viewState
-        ? {
-            x: bundle.viewState.cameraX,
-            y: bundle.viewState.cameraY,
-            scale: bundle.viewState.scale,
-          }
-        : computeReadingWidthCamera(nextFrames, window.innerWidth, window.innerHeight, 0.26);
-
-      let nextCamera = baseCamera;
       if (jumpTarget?.highlightId) {
         const hl = nextPresent.highlights.find((h) => h.id === jumpTarget.highlightId);
         if (hl) {
@@ -711,37 +746,34 @@ export function App() {
             baseCamera.scale,
             drawerOpen,
           );
-          if (jumped) nextCamera = jumped;
+          if (jumped) {
+            cameraRef.current = jumped;
+            setCamera(jumped);
+          }
           triggerHighlightPulse(hl.id);
         }
       } else if (jumpTarget?.stickyId) {
         const st = nextPresent.stickies.find((s) => s.id === jumpTarget.stickyId);
         if (st) {
-          nextCamera = computeJumpCameraForSticky(st, nextFrames, baseCamera.scale, drawerOpen);
+          const jumped = computeJumpCameraForSticky(st, nextFrames, baseCamera.scale, drawerOpen);
+          cameraRef.current = jumped;
+          setCamera(jumped);
         }
       }
 
-      docMetaRef.current = bundle.meta;
-      framesRef.current = nextFrames;
-      historyPresentRef.current = nextPresent;
-      cameraRef.current = nextCamera;
-      boardModeRef.current = nextBoardMode;
-
-      setDocMeta(bundle.meta);
-      setFrames(nextFrames);
-      setSavedFreeformFrames(null);
-      setBoardMode(nextBoardMode);
-      setLinkingStickyId(null);
-      setHistory(createEmptyHistory(nextPresent));
-      setCamera(nextCamera);
       setLastOpenedDocId(docId);
+      setHasActiveSession(true);
+      setActiveView("reader");
       void refreshLibraryList();
     },
     [
+      activeView,
       computeJumpCameraForHighlight,
       computeJumpCameraForSticky,
       drawerOpen,
       flushCurrentDocumentNow,
+      hasActiveSession,
+      hydrateDocumentIntoReader,
       refreshLibraryList,
       triggerHighlightPulse,
     ],
@@ -757,8 +789,9 @@ export function App() {
 
       try {
         setStatusHint(`Saving current note & opening ${file.name}…`);
-        // Flush current document first so it is never overwritten
-        await flushCurrentDocumentNow();
+        if (activeView === "reader") {
+          await flushCurrentDocumentNow();
+        }
 
         const buffer = await file.arrayBuffer();
         const bytes = new Uint8Array(buffer);
@@ -824,12 +857,14 @@ export function App() {
         setSavedFreeformFrames(null);
         setBoardMode("continuous");
         setLinkingStickyId(null);
-        setBookshelfOpen(false);
         setSwitcherOpen(false);
+        setExportMenuOpen(false);
         setHistory(createEmptyHistory());
         setCamera(nextCam);
         setLastOpenedDocId(docId);
-        setStatusHint(`Saved previous note & opened ${cleanTitle} (${loaded.frames.length} pages)`);
+        setHasActiveSession(true);
+        setActiveView("reader");
+        setStatusHint(`Opened ${cleanTitle} (${loaded.frames.length} pages)`);
         window.setTimeout(() => setStatusHint(null), 2400);
       } catch (err) {
         console.error("Failed opening PDF:", err);
@@ -837,7 +872,7 @@ export function App() {
         window.setTimeout(() => setStatusHint(null), 3200);
       }
     },
-    [flushCurrentDocumentNow, upsertBundleInLibraryList],
+    [activeView, flushCurrentDocumentNow, upsertBundleInLibraryList],
   );
 
   const handleIncomingHtmlClip = useCallback(
@@ -920,11 +955,13 @@ export function App() {
         setSavedFreeformFrames(null);
         setBoardMode("continuous");
         setLinkingStickyId(null);
-        setBookshelfOpen(false);
         setSwitcherOpen(false);
+        setExportMenuOpen(false);
         setHistory(createEmptyHistory());
         setCamera(nextCam);
         setLastOpenedDocId(docId);
+        setHasActiveSession(true);
+        setActiveView("reader");
         setStatusHint(`Saved previous note & opened “${nextMeta.title}”`);
         window.setTimeout(() => setStatusHint(null), 2800);
       });
@@ -1000,11 +1037,13 @@ export function App() {
           setSavedFreeformFrames(null);
           setBoardMode("continuous");
           setLinkingStickyId(null);
-          setBookshelfOpen(false);
           setSwitcherOpen(false);
+          setExportMenuOpen(false);
           setHistory(createEmptyHistory());
           setCamera(nextCam);
           setLastOpenedDocId(docId);
+          setHasActiveSession(true);
+          setActiveView("reader");
           setStatusHint(`Saved previous note & opened PDF “${nextMeta.title}”`);
           window.setTimeout(() => setStatusHint(null), 2800);
         } catch {
@@ -1020,6 +1059,107 @@ export function App() {
   useEffect(() => {
     return subscribeToIncomingClips(handleIncomingHtmlClip, handleIncomingPdfClip);
   }, [handleIncomingHtmlClip, handleIncomingPdfClip]);
+
+  // Export currently open document (or any library document by ID) as PDF
+  const handleExportActivePdf = useCallback(
+    async (mode: PdfExportMode) => {
+      setExportMenuOpen(false);
+      try {
+        setStatusHint("Generating PDF export…");
+        await flushCurrentDocumentNow();
+        const snapshot = buildCurrentBundleSnapshot();
+        const bytes = await exportDocumentToPdf(snapshot, {
+          mode,
+          wordSpansByPage: wordSpansMapRef.current,
+        });
+        const suffix =
+          mode === "notes-summary"
+            ? " - Notes"
+            : mode === "annotated-with-notes"
+              ? " - Annotated + Notes"
+              : " - Annotated";
+        triggerBinaryDownload(bytes, safePdfFileName(snapshot.meta.title, suffix), "application/pdf");
+        setStatusHint(`Exported PDF: ${safePdfFileName(snapshot.meta.title, suffix)}`);
+        window.setTimeout(() => setStatusHint(null), 2600);
+      } catch (err) {
+        console.error("PDF export failed:", err);
+        setStatusHint("Could not export PDF");
+        window.setTimeout(() => setStatusHint(null), 3000);
+      }
+    },
+    [buildCurrentBundleSnapshot, flushCurrentDocumentNow],
+  );
+
+  const handleExportDocumentByIdPdf = useCallback(
+    async (docId: string) => {
+      try {
+        setStatusHint("Generating PDF export…");
+        const isCurrent = docId === docMetaRef.current.id;
+        if (isCurrent) {
+          await flushCurrentDocumentNow();
+        }
+        const fullBundle = isCurrent
+          ? buildCurrentBundleSnapshot()
+          : await loadDocumentBundle(docId);
+        if (!fullBundle) {
+          setStatusHint("Document not found for export");
+          window.setTimeout(() => setStatusHint(null), 2400);
+          return;
+        }
+        const bytes = await exportDocumentToPdf(fullBundle, {
+          mode: "annotated-with-notes",
+          wordSpansByPage: isCurrent ? wordSpansMapRef.current : undefined,
+        });
+        const fileName = safePdfFileName(fullBundle.meta.title, " - Annotated + Notes");
+        triggerBinaryDownload(bytes, fileName, "application/pdf");
+        setStatusHint(`Exported PDF: ${fileName}`);
+        window.setTimeout(() => setStatusHint(null), 2600);
+      } catch (err) {
+        console.error("PDF export failed:", err);
+        setStatusHint("Could not export PDF");
+        window.setTimeout(() => setStatusHint(null), 3000);
+      }
+    },
+    [buildCurrentBundleSnapshot, flushCurrentDocumentNow],
+  );
+
+  // Sync live React state immediately after a 100% full backup import
+  const handleRestoreComplete = useCallback(
+    async (result: RestoreResult) => {
+      const prefs = result.preferences;
+      if (prefs.themePrefs) {
+        setThemeFamily(prefs.themePrefs.family);
+        setAppearance(prefs.themePrefs.appearance);
+        setDockEdge(prefs.themePrefs.dockEdge);
+      }
+      if (prefs.inkColors) {
+        setPenColor(prefs.inkColors.penColor);
+        setHighlighterColor(prefs.inkColors.highlighterColor);
+      }
+      if (prefs.customColors) {
+        setCustomPenColors(prefs.customColors.pen);
+        setCustomHighlightColors(prefs.customColors.highlighter);
+      }
+
+      const refreshed = await refreshLibraryList();
+      const targetId = prefs.lastOpenedDocId ?? refreshed[0]?.meta.id;
+      if (targetId) {
+        const loaded = await loadDocumentBundle(targetId);
+        if (loaded) {
+          await hydrateDocumentIntoReader(loaded);
+          setHasActiveSession(true);
+        }
+      } else {
+        setHasActiveSession(false);
+      }
+
+      setStatusHint(
+        `Restored 100% (${result.restoredDocuments} docs, ${result.restoredHighlights} marks, ${result.restoredStickies} notes)`,
+      );
+      window.setTimeout(() => setStatusHint(null), 3200);
+    },
+    [hydrateDocumentIntoReader, refreshLibraryList],
+  );
 
   const handleRenameDocument = useCallback(
     async (docId: string, nextTitle: string) => {
@@ -1043,59 +1183,52 @@ export function App() {
     [refreshLibraryList],
   );
 
-  const handleDeleteDocument = useCallback(
-    async (docId: string) => {
-      const deletingActive = docId === docMetaRef.current.id;
-      if (deletingActive && saveTimerRef.current !== null) {
+  const reconcileAfterDeletion = useCallback(
+    async (deletedIds: Set<string>) => {
+      const remaining = await refreshLibraryList();
+      if (!deletedIds.has(docMetaRef.current.id)) return;
+
+      if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
 
-      await deleteDocumentBundle(docId);
-      const remaining = await refreshLibraryList();
-
-      if (deletingActive) {
-        const fallback = remaining[0];
-        if (fallback) {
-          // Open next available saved document without flushing the deleted one
-          docMetaRef.current = { ...docMetaRef.current, id: "__deleted__" };
-          hydratedRef.current = false;
-          await openDocumentById(fallback.meta.id);
-          hydratedRef.current = true;
-        } else {
-          // Recreate fresh sample essay if the library became completely empty
-          const demoMeta = makeDemoMeta();
-          const nextCam = computeReadingWidthCamera(
-            INITIAL_DEMO_FRAMES,
-            window.innerWidth,
-            window.innerHeight,
-            0.26,
-          );
-          setPdfDoc((prev) => {
-            void prev?.cleanup();
-            return null;
-          });
-          setPdfBytes(undefined);
-          setPdfPageBaseScales({});
-          setSnapshotHtml(undefined);
-          setDocMeta(demoMeta);
-          setFrames(INITIAL_DEMO_FRAMES);
-          setHistory(createEmptyHistory());
-          setCamera(nextCam);
-          setLastOpenedDocId(DEMO_DOC_ID);
-          await saveDocumentBundle({
-            meta: demoMeta,
-            frames: INITIAL_DEMO_FRAMES,
-            strokes: [],
-            highlights: [],
-            callouts: [],
-            stickies: [],
-          });
-          await refreshLibraryList();
+      const fallback = remaining[0];
+      if (fallback) {
+        const loaded = await loadDocumentBundle(fallback.meta.id);
+        if (loaded) {
+          await hydrateDocumentIntoReader(loaded);
+          setLastOpenedDocId(fallback.meta.id);
+          setHasActiveSession(true);
+          return;
         }
       }
+
+      // Library became empty -> stay cleanly on Home with no active session
+      docMetaRef.current = { ...makeDemoMeta(), id: "__deleted__" };
+      setHasActiveSession(false);
+      setActiveView("home");
     },
-    [openDocumentById, refreshLibraryList],
+    [hydrateDocumentIntoReader, refreshLibraryList],
+  );
+
+  const handleDeleteDocument = useCallback(
+    async (docId: string) => {
+      await deleteDocumentBundle(docId);
+      await reconcileAfterDeletion(new Set([docId]));
+    },
+    [reconcileAfterDeletion],
+  );
+
+  const handleDeleteDocuments = useCallback(
+    async (docIds: string[]) => {
+      if (docIds.length === 0) return;
+      await deleteDocumentBundles(docIds);
+      await reconcileAfterDeletion(new Set(docIds));
+      setStatusHint(`Deleted ${docIds.length} ${docIds.length === 1 ? "document" : "documents"}`);
+      window.setTimeout(() => setStatusHint(null), 2200);
+    },
+    [reconcileAfterDeletion],
   );
 
   const handleResizeFrameHeight = useCallback((frameId: string, height: number) => {
@@ -1414,13 +1547,8 @@ export function App() {
     setHistory((prev) => pushHistory(prev, { strokes: [], highlights: [], stickies: [] }));
   }, [history.present]);
 
-  const handleOpenBookshelf = useCallback(() => {
-    setSwitcherOpen(false);
-    void flushCurrentDocumentNow().then(() => refreshLibraryList());
-    setBookshelfOpen(true);
-  }, [flushCurrentDocumentNow, refreshLibraryList]);
-
   const handleToggleSwitcher = useCallback(() => {
+    setExportMenuOpen(false);
     setSwitcherOpen((open) => {
       const next = !open;
       if (next) {
@@ -1435,11 +1563,11 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        handleOpenBookshelf();
+        handleGoHome();
         return;
       }
 
-      if (bookshelfOpen) return;
+      if (activeView === "home" || backupModalOpen) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -1488,6 +1616,7 @@ export function App() {
         case "escape":
           setLinkingStickyId(null);
           setSwitcherOpen(false);
+          setExportMenuOpen(false);
           setStatusHint(null);
           break;
         case "p":
@@ -1527,7 +1656,7 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bookshelfOpen, handleOpenBookshelf, handleRedo, handleSnapReadingWidth, handleUndo]);
+  }, [activeView, backupModalOpen, handleGoHome, handleRedo, handleSnapReadingWidth, handleUndo]);
 
   const drawerCount = history.present.highlights.length + history.present.stickies.length;
   const totalAnnotations = history.present.strokes.length + drawerCount;
@@ -1561,279 +1690,365 @@ export function App() {
         }}
       />
 
-      {/* Quiet Top-Left Brand, Visual Bookshelf, Open PDF & Quick Notes Switcher */}
-      <header className="corner-bar corner-bar--left">
-        <div className="brand-mark">
-          <span className="brand-nib">M</span>
-          <span>Marginalia</span>
-        </div>
-        <span className="doc-title-divider" />
+      {/* Reading Desk Chrome & Canvas (visible when a book/article is open) */}
+      {activeView === "reader" && (
+        <>
+          {/* Quiet Top-Left: Clicking Marginalia returns to Home Library */}
+          <header className="corner-bar corner-bar--left">
+            <button
+              type="button"
+              className="brand-mark brand-mark--btn"
+              title="Go to Home Library (Ctrl+K)"
+              onClick={handleGoHome}
+            >
+              <span className="brand-nib">M</span>
+              <span>Marginalia</span>
+            </button>
+            <span className="doc-title-divider" />
 
-        <button
-          type="button"
-          className={`chrome-btn ${bookshelfOpen ? "chrome-btn--active" : ""}`}
-          title="Open Visual Bookshelf & Global Search (Ctrl+K)"
-          onClick={handleOpenBookshelf}
-        >
-          <Library size={14} />
-          <span>Library</span>
-          {libraryBundles.length > 0 && (
-            <span className="badge-count">{libraryBundles.length}</span>
-          )}
-        </button>
+            <button
+              type="button"
+              className="chrome-btn"
+              title="Open a PDF file (Ctrl+O) — or drag & drop any PDF onto the desk"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <FileUp size={14} />
+              <span>Open PDF</span>
+            </button>
 
-        <button
-          type="button"
-          className="chrome-btn"
-          title="Open a PDF file (Ctrl+O) — or drag & drop any PDF onto the desk"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <FileUp size={14} />
-          <span>Open PDF</span>
-        </button>
+            <span className="doc-title-divider" />
 
-        <span className="doc-title-divider" />
-
-        {/* Quick Notes Switcher Menu */}
-        <div className="doc-switcher-anchor" ref={switcherRef}>
-          <button
-            type="button"
-            className={`doc-switcher-trigger ${switcherOpen ? "doc-switcher-trigger--open" : ""}`}
-            title={`Switch between saved notes (${docMeta.title})`}
-            aria-expanded={switcherOpen}
-            aria-haspopup="menu"
-            onClick={handleToggleSwitcher}
-          >
-            <span className="doc-title">{docMeta.title}</span>
-            <span
-              className={`save-state-dot ${saveState === "saving" ? "save-state-dot--saving" : ""}`}
-              title={saveState === "saving" ? "Saving locally…" : "All changes auto-saved locally"}
-            />
-            <ChevronDown size={13} className="doc-switcher-chevron" />
-          </button>
-
-          {switcherOpen && (
-            <div className="doc-switcher-popover" role="menu" aria-label="Saved notes and documents">
-              <div className="doc-switcher-header">
-                <span>Saved Notes ({libraryBundles.length})</span>
-                <span className="doc-switcher-status">
-                  {saveState === "saving" ? "Saving…" : "Auto-saved"}
-                </span>
-              </div>
-
-              <div className="doc-switcher-list">
-                {libraryBundles.map((bundle) => {
-                  const isActive = bundle.meta.id === docMeta.id;
-                  const hlCount = bundle.highlights?.length ?? 0;
-                  const stickyCount = bundle.stickies?.length ?? 0;
-                  return (
-                    <button
-                      key={bundle.meta.id}
-                      type="button"
-                      role="menuitem"
-                      className={`doc-switcher-item ${isActive ? "doc-switcher-item--active" : ""}`}
-                      onClick={() => void openDocumentById(bundle.meta.id)}
-                    >
-                      <span className="doc-switcher-icon">
-                        {bundle.meta.source === "pdf" ? (
-                          <FileText size={14} />
-                        ) : bundle.meta.source === "web" ? (
-                          <Globe size={14} />
-                        ) : (
-                          <BookOpen size={14} />
-                        )}
-                      </span>
-                      <span className="doc-switcher-info">
-                        <span className="doc-switcher-name">{bundle.meta.title}</span>
-                        <span className="doc-switcher-meta">
-                          {hlCount} {hlCount === 1 ? "mark" : "marks"} · {stickyCount}{" "}
-                          {stickyCount === 1 ? "note" : "notes"} ·{" "}
-                          {formatSwitcherTime(bundle.meta.updatedAt)}
-                        </span>
-                      </span>
-                      {isActive && <Check size={14} className="doc-switcher-check" />}
-                    </button>
-                  );
-                })}
-              </div>
-
+            {/* Quick Notes Switcher Menu */}
+            <div className="doc-switcher-anchor" ref={switcherRef}>
               <button
                 type="button"
-                className="doc-switcher-footer-btn"
-                onClick={handleOpenBookshelf}
+                className={`doc-switcher-trigger ${switcherOpen ? "doc-switcher-trigger--open" : ""}`}
+                title={`Switch between saved notes (${docMeta.title})`}
+                aria-expanded={switcherOpen}
+                aria-haspopup="menu"
+                onClick={handleToggleSwitcher}
               >
-                <Search size={13} />
-                <span>Search all notes & open Visual Bookshelf…</span>
+                <span className="doc-title">{docMeta.title}</span>
+                <span
+                  className={`save-state-dot ${saveState === "saving" ? "save-state-dot--saving" : ""}`}
+                  title={
+                    saveState === "saving" ? "Saving locally…" : "All changes auto-saved locally"
+                  }
+                />
+                <ChevronDown size={13} className="doc-switcher-chevron" />
               </button>
+
+              {switcherOpen && (
+                <div
+                  className="doc-switcher-popover"
+                  role="menu"
+                  aria-label="Saved notes and documents"
+                >
+                  <div className="doc-switcher-header">
+                    <span>Saved Notes ({libraryBundles.length})</span>
+                    <span className="doc-switcher-status">
+                      {saveState === "saving" ? "Saving…" : "Auto-saved"}
+                    </span>
+                  </div>
+
+                  <div className="doc-switcher-list">
+                    {libraryBundles.map((bundle) => {
+                      const isActive = bundle.meta.id === docMeta.id;
+                      const hlCount = bundle.highlights?.length ?? 0;
+                      const stickyCount = bundle.stickies?.length ?? 0;
+                      return (
+                        <button
+                          key={bundle.meta.id}
+                          type="button"
+                          role="menuitem"
+                          className={`doc-switcher-item ${isActive ? "doc-switcher-item--active" : ""}`}
+                          onClick={() => void openDocumentById(bundle.meta.id)}
+                        >
+                          <span className="doc-switcher-icon">
+                            {bundle.meta.source === "pdf" ? (
+                              <FileText size={14} />
+                            ) : bundle.meta.source === "web" ? (
+                              <Globe size={14} />
+                            ) : (
+                              <BookOpen size={14} />
+                            )}
+                          </span>
+                          <span className="doc-switcher-info">
+                            <span className="doc-switcher-name">{bundle.meta.title}</span>
+                            <span className="doc-switcher-meta">
+                              {hlCount} {hlCount === 1 ? "mark" : "marks"} · {stickyCount}{" "}
+                              {stickyCount === 1 ? "note" : "notes"} ·{" "}
+                              {formatSwitcherTime(bundle.meta.updatedAt)}
+                            </span>
+                          </span>
+                          {isActive && <Check size={14} className="doc-switcher-check" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="doc-switcher-footer-btn"
+                    onClick={handleGoHome}
+                  >
+                    <Search size={13} />
+                    <span>Home Library &amp; Global Search…</span>
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {docMeta.sourceUrl && (
-          <a
-            href={docMeta.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="chrome-btn"
-            style={{ padding: "0 6px" }}
-            title={`Original source: ${docMeta.sourceUrl}`}
-          >
-            <ExternalLink size={13} />
-          </a>
-        )}
-      </header>
+            {docMeta.sourceUrl && (
+              <a
+                href={docMeta.sourceUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="chrome-btn"
+                style={{ padding: "0 6px" }}
+                title={`Original source: ${docMeta.sourceUrl}`}
+              >
+                <ExternalLink size={13} />
+              </a>
+            )}
+          </header>
 
-      {/* Quiet Top-Right Controls & Clean Paired Theme Picker */}
-      <div className="corner-bar corner-bar--right">
-        {penDetected && (
-          <span
-            className="pen-status-pill"
-            title="Windows Ink / HP Pen detected — Palm rejection active"
-          >
-            <span className="pen-status-dot" />
-            Pen Active
-          </span>
-        )}
+          {/* Quiet Top-Right Controls: Export PDF, Notes, Scroll/Freeform, Zoom, Theme */}
+          <div className="corner-bar corner-bar--right">
+            {penDetected && (
+              <span
+                className="pen-status-pill"
+                title="Windows Ink / HP Pen detected — Palm rejection active"
+              >
+                <span className="pen-status-dot" />
+                Pen Active
+              </span>
+            )}
 
-        <button
-          type="button"
-          className={`chrome-btn ${drawerOpen ? "chrome-btn--active" : ""}`}
-          title="Toggle Highlights & Notes drawer (L)"
-          onClick={() => setDrawerOpen((v) => !v)}
-        >
-          <BookMarked size={14} />
-          <span>Notes</span>
-          {drawerCount > 0 && <span className="badge-count">{drawerCount}</span>}
-        </button>
+            {/* Export PDF & Backup Menu */}
+            <div className="export-menu-anchor" ref={exportMenuRef}>
+              <button
+                type="button"
+                className={`chrome-btn ${exportMenuOpen ? "chrome-btn--active" : ""}`}
+                title="Export this document & all notes as PDF, or open Backup & Import"
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setExportMenuOpen((v) => !v);
+                }}
+              >
+                <Download size={14} />
+                <span>Export</span>
+              </button>
 
-        <button
-          type="button"
-          className={`chrome-btn ${boardMode === "freeform" ? "chrome-btn--active" : ""}`}
-          title="Toggle between Continuous Vertical Reading and Freeform 2D Board"
-          onClick={handleToggleBoardMode}
-        >
-          {boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />}
-          <span>{boardMode === "freeform" ? "Freeform" : "Scroll"}</span>
-        </button>
+              {exportMenuOpen && (
+                <div className="export-popover" role="menu" aria-label="Export options">
+                  <div className="doc-switcher-header">
+                    <span>Export as PDF</span>
+                  </div>
+                  <div className="export-menu-list">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="export-menu-item"
+                      onClick={() => void handleExportActivePdf("annotated-with-notes")}
+                    >
+                      <strong>Annotated Document + Notes (PDF)</strong>
+                      <span>All pages, margins, ink, stickies &amp; summary sheet</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="export-menu-item"
+                      onClick={() => void handleExportActivePdf("annotated-only")}
+                    >
+                      <strong>Annotated Pages Only (PDF)</strong>
+                      <span>Visual pages with margin sticky notes &amp; ink</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="export-menu-item"
+                      onClick={() => void handleExportActivePdf("notes-summary")}
+                    >
+                      <strong>Notes &amp; Highlights Summary (PDF)</strong>
+                      <span>Printable sheet of underlined quotes &amp; sticky notes</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="doc-switcher-footer-btn"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setBackupModalOpen(true);
+                    }}
+                  >
+                    <HardDrive size={13} />
+                    <span>100% Full Library Backup &amp; Import…</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
-        <button
-          type="button"
-          className="chrome-btn"
-          title="Snap back to centered reading width (0)"
-          onClick={handleSnapReadingWidth}
-        >
-          <Maximize2 size={14} />
-          <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
-        </button>
+            <button
+              type="button"
+              className={`chrome-btn ${drawerOpen ? "chrome-btn--active" : ""}`}
+              title="Toggle Highlights & Notes drawer (L)"
+              onClick={() => setDrawerOpen((v) => !v)}
+            >
+              <BookMarked size={14} />
+              <span>Notes</span>
+              {drawerCount > 0 && <span className="badge-count">{drawerCount}</span>}
+            </button>
 
-        <button
-          type="button"
-          className="chrome-btn"
-          title="Clear annotations (undoable)"
-          disabled={totalAnnotations === 0}
-          onClick={handleClearCanvas}
-        >
-          <Trash2 size={14} />
-        </button>
+            <button
+              type="button"
+              className={`chrome-btn ${boardMode === "freeform" ? "chrome-btn--active" : ""}`}
+              title="Toggle between Continuous Vertical Reading and Freeform 2D Board"
+              onClick={handleToggleBoardMode}
+            >
+              {boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />}
+              <span>{boardMode === "freeform" ? "Freeform" : "Scroll"}</span>
+            </button>
 
-        <ThemePicker
-          family={themeFamily}
-          appearance={appearance}
-          onChangeFamily={handleChangeThemeFamily}
-          onChangeAppearance={handleChangeAppearance}
-        />
-      </div>
+            <button
+              type="button"
+              className="chrome-btn"
+              title="Snap back to centered reading width (0)"
+              onClick={handleSnapReadingWidth}
+            >
+              <Maximize2 size={14} />
+              <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
+            </button>
 
-      {/* Expandable 2D Reading Canvas, HP Pen Engine & Multi-Anchor Sticky Notes */}
-      <ReadingCanvas
-        docSource={docMeta.source}
-        pdfDoc={pdfDoc}
-        pdfPageBaseScales={pdfPageBaseScales}
-        snapshotHtml={snapshotHtml}
-        onResizeFrameHeight={handleResizeFrameHeight}
-        frames={frames}
-        onMoveFrame={handleMoveFrame}
-        strokes={history.present.strokes}
-        highlights={history.present.highlights}
-        stickies={history.present.stickies}
-        linkingStickyId={linkingStickyId}
-        pulsingHighlightId={pulsingHighlightId}
-        onCommitInkAndHighlight={handleCommitInkAndHighlight}
-        onEraseItems={handleEraseItems}
-        onCreateStickyForHighlight={handleCreateStickyForHighlight}
-        onCreateStickyForPoint={handleCreateStickyForPoint}
-        onCreateStickyAtWorld={handleCreateStickyAtWorld}
-        onToggleLinkMode={handleToggleLinkMode}
-        onLinkLineToSticky={handleLinkLineToSticky}
-        onUpdateSticky={handleUpdateSticky}
-        onDeleteSticky={handleDeleteSticky}
-        camera={camera}
-        onCameraChange={setCamera}
-        activeTool={activeTool}
-        pencilMode={pencilMode}
-        strokeColor={activeColor}
-        noteInkColor={penColor}
-        strokeSize={strokeSize}
-        freehandHighlighter={freehandHighlighter}
-        freehandPen={freehandPen}
-        barrelAction={barrelAction}
-        theme={appearance}
-        boardMode={boardMode}
-        onPenDetected={() => setPenDetected(true)}
-        onStatusHint={setStatusHint}
-      />
+            <button
+              type="button"
+              className="chrome-btn"
+              title="Clear all annotations on this document (undoable)"
+              disabled={totalAnnotations === 0}
+              onClick={handleClearCanvas}
+            >
+              <Trash2 size={14} />
+            </button>
 
-      {/* Collapsible Highlights & Notes Drawer */}
-      <HighlightsDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        highlights={history.present.highlights}
-        stickies={history.present.stickies}
-        frames={frames}
-        onJumpToHighlight={handleJumpToHighlight}
-        onJumpToSticky={handleJumpToSticky}
-        onCreateStickyForHighlight={handleCreateStickyForHighlight}
-        onDeleteHighlight={handleDeleteHighlight}
-        onDeleteSticky={handleDeleteSticky}
-      />
+            <ThemePicker
+              family={themeFamily}
+              appearance={appearance}
+              onChangeFamily={handleChangeThemeFamily}
+              onChangeAppearance={handleChangeAppearance}
+            />
+          </div>
 
-      {/* Movable Floating Art-App Tool Pill */}
-      <FloatingToolPill
-        activeTool={activeTool}
-        onSelectTool={setActiveTool}
-        pencilMode={pencilMode}
-        onChangePencilMode={setPencilMode}
-        customColors={activeCustomColors}
-        onAddCustomColor={handleAddCustomColor}
-        strokeColor={activeColor}
-        onSelectColor={handleSelectColor}
-        strokeSize={strokeSize}
-        onChangeSize={setStrokeSize}
-        freehandHighlighter={freehandHighlighter}
-        onToggleFreehandHighlighter={() => setFreehandHighlighter((v) => !v)}
-        freehandPen={freehandPen}
-        onToggleFreehandPen={() => setFreehandPen((v) => !v)}
-        barrelAction={barrelAction}
-        onChangeBarrelAction={setBarrelAction}
-        canUndo={history.past.length > 0}
-        canRedo={history.future.length > 0}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        dockEdge={dockEdge}
-        onChangeDockEdge={setDockEdge}
-      />
+          {/* Expandable 2D Reading Canvas, HP Pen Engine, Select & Delete & Multi-Anchor Sticky Notes */}
+          <ReadingCanvas
+            docSource={docMeta.source}
+            pdfDoc={pdfDoc}
+            pdfPageBaseScales={pdfPageBaseScales}
+            snapshotHtml={snapshotHtml}
+            onResizeFrameHeight={handleResizeFrameHeight}
+            frames={frames}
+            onMoveFrame={handleMoveFrame}
+            strokes={history.present.strokes}
+            highlights={history.present.highlights}
+            stickies={history.present.stickies}
+            linkingStickyId={linkingStickyId}
+            pulsingHighlightId={pulsingHighlightId}
+            onCommitInkAndHighlight={handleCommitInkAndHighlight}
+            onEraseItems={handleEraseItems}
+            onCreateStickyForHighlight={handleCreateStickyForHighlight}
+            onCreateStickyForPoint={handleCreateStickyForPoint}
+            onCreateStickyAtWorld={handleCreateStickyAtWorld}
+            onToggleLinkMode={handleToggleLinkMode}
+            onLinkLineToSticky={handleLinkLineToSticky}
+            onUpdateSticky={handleUpdateSticky}
+            onDeleteSticky={handleDeleteSticky}
+            camera={camera}
+            onCameraChange={setCamera}
+            activeTool={activeTool}
+            pencilMode={pencilMode}
+            strokeColor={activeColor}
+            noteInkColor={penColor}
+            strokeSize={strokeSize}
+            freehandHighlighter={freehandHighlighter}
+            freehandPen={freehandPen}
+            barrelAction={barrelAction}
+            theme={appearance}
+            boardMode={boardMode}
+            onPenDetected={() => setPenDetected(true)}
+            onStatusHint={setStatusHint}
+            wordSpansMapRef={wordSpansMapRef}
+          />
 
-      {/* Visual Bookshelf & Global Search Overlay */}
+          {/* Collapsible Highlights & Notes Drawer */}
+          <HighlightsDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            highlights={history.present.highlights}
+            stickies={history.present.stickies}
+            frames={frames}
+            onJumpToHighlight={handleJumpToHighlight}
+            onJumpToSticky={handleJumpToSticky}
+            onCreateStickyForHighlight={handleCreateStickyForHighlight}
+            onDeleteHighlight={handleDeleteHighlight}
+            onDeleteSticky={handleDeleteSticky}
+          />
+
+          {/* Movable Floating Art-App Tool Pill */}
+          <FloatingToolPill
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+            pencilMode={pencilMode}
+            onChangePencilMode={setPencilMode}
+            customColors={activeCustomColors}
+            onAddCustomColor={handleAddCustomColor}
+            strokeColor={activeColor}
+            onSelectColor={handleSelectColor}
+            strokeSize={strokeSize}
+            onChangeSize={setStrokeSize}
+            freehandHighlighter={freehandHighlighter}
+            onToggleFreehandHighlighter={() => setFreehandHighlighter((v) => !v)}
+            freehandPen={freehandPen}
+            onToggleFreehandPen={() => setFreehandPen((v) => !v)}
+            barrelAction={barrelAction}
+            onChangeBarrelAction={setBarrelAction}
+            canUndo={history.past.length > 0}
+            canRedo={history.future.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            dockEdge={dockEdge}
+            onChangeDockEdge={setDockEdge}
+          />
+        </>
+      )}
+
+      {/* Home Page = Your Visual Library, Global Search, Select & Delete, Export & Backup/Import */}
       <BookshelfView
-        open={bookshelfOpen}
+        open={activeView === "home"}
         bundles={libraryBundles}
         activeDocId={docMeta.id}
-        onClose={() => setBookshelfOpen(false)}
+        hasActiveSession={hasActiveSession}
+        themeFamily={themeFamily}
+        appearance={appearance}
+        onChangeThemeFamily={handleChangeThemeFamily}
+        onChangeAppearance={handleChangeAppearance}
+        onResumeReading={() => setActiveView("reader")}
         onOpenDocument={(docId, jumpTarget) => void openDocumentById(docId, jumpTarget)}
         onOpenPdfPicker={() => fileInputRef.current?.click()}
+        onOpenBackupModal={() => setBackupModalOpen(true)}
+        onExportDocumentPdf={(docId) => void handleExportDocumentByIdPdf(docId)}
         onRenameDocument={handleRenameDocument}
         onUpdateDocumentTags={handleUpdateDocumentTags}
         onDeleteDocument={handleDeleteDocument}
+        onDeleteDocuments={handleDeleteDocuments}
+      />
+
+      {/* 100% Lossless Full Library Backup & Import Modal */}
+      <BackupImportModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        onBeforeBackup={flushCurrentDocumentNow}
+        onRestoreComplete={handleRestoreComplete}
       />
 
       {statusHint && (

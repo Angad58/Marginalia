@@ -1,22 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
+  ArrowRight,
   BookOpen,
   Check,
+  CheckSquare,
+  Download,
   FileText,
   FileUp,
   Globe,
+  HardDrive,
   Highlighter,
   Pencil,
   Plus,
   Search,
+  Square,
   StickyNote,
   Tag,
   Trash2,
   X,
 } from "lucide-react";
 import type { DocumentMeta } from "@marginalia/shared";
+import { ThemePicker } from "../components/ThemePicker";
 import type { StoredDocumentBundle } from "../storage/libraryBridge";
+import type { ThemeAppearance, ThemeFamilyId } from "../styles/themes";
 import { searchLibraryBundles, type GlobalSearchHit } from "./librarySearch";
 
 export interface DocumentJumpTarget {
@@ -28,12 +34,20 @@ interface BookshelfViewProps {
   open: boolean;
   bundles: StoredDocumentBundle[];
   activeDocId: string;
-  onClose: () => void;
+  hasActiveSession: boolean;
+  themeFamily: ThemeFamilyId;
+  appearance: ThemeAppearance;
+  onChangeThemeFamily: (family: ThemeFamilyId) => void;
+  onChangeAppearance: (appearance: ThemeAppearance) => void;
+  onResumeReading: () => void;
   onOpenDocument: (docId: string, jumpTarget?: DocumentJumpTarget) => void;
   onOpenPdfPicker: () => void;
+  onOpenBackupModal: () => void;
+  onExportDocumentPdf: (docId: string) => void;
   onRenameDocument: (docId: string, nextTitle: string) => Promise<void>;
   onUpdateDocumentTags: (docId: string, nextTags: string[]) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
+  onDeleteDocuments: (docIds: string[]) => Promise<void>;
 }
 
 type SourceFilter = "all" | "pdf" | "web";
@@ -71,12 +85,20 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   open,
   bundles,
   activeDocId,
-  onClose,
+  hasActiveSession,
+  themeFamily,
+  appearance,
+  onChangeThemeFamily,
+  onChangeAppearance,
+  onResumeReading,
   onOpenDocument,
   onOpenPdfPicker,
+  onOpenBackupModal,
+  onExportDocumentPdf,
   onRenameDocument,
   onUpdateDocumentTags,
   onDeleteDocument,
+  onDeleteDocuments,
 }) => {
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -86,26 +108,51 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const [addingTagId, setAddingTagId] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Batch Select & Delete state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (editingTitleId) {
           setEditingTitleId(null);
         } else if (addingTagId) {
           setAddingTagId(null);
+        } else if (selectMode) {
+          setSelectMode(false);
+          setSelectedIds(new Set());
+          setConfirmBulkDelete(false);
         } else if (query) {
           setQuery("");
-        } else {
-          onClose();
+        } else if (hasActiveSession) {
+          onResumeReading();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [addingTagId, editingTitleId, onClose, open, query]);
+  }, [addingTagId, editingTitleId, hasActiveSession, onResumeReading, open, query, selectMode]);
+
+  // Keep selectedIds synced if bundles change
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(bundles.map((b) => b.meta.id));
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [bundles]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -143,6 +190,40 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
 
   if (!open) return null;
 
+  const toggleSelectDoc = (docId: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const handleToggleSelectMode = () => {
+    setSelectMode((v) => {
+      if (v) {
+        setSelectedIds(new Set());
+        setConfirmBulkDelete(false);
+      }
+      return !v;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    setConfirmBulkDelete(false);
+    setSelectedIds(new Set(filteredBundles.map((b) => b.meta.id)));
+  };
+
+  const handleBulkDeleteConfirmed = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setConfirmBulkDelete(false);
+    setSelectedIds(new Set());
+    setSelectMode(false);
+    await onDeleteDocuments(ids);
+  };
+
   const commitRename = async (docId: string) => {
     const trimmed = titleDraft.trim();
     setEditingTitleId(null);
@@ -167,24 +248,18 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   };
 
   return (
-    <div className="bookshelf-overlay" role="dialog" aria-label="Marginalia Library and Global Search">
+    <div className="bookshelf-overlay" role="main" aria-label="Marginalia Home Library">
       <div className="bookshelf-shell">
         <header className="bookshelf-header">
           <div className="bookshelf-title-block">
-            <button
-              type="button"
-              className="bookshelf-back-btn"
-              onClick={onClose}
-              title="Back to active document (Esc)"
-            >
-              <ArrowLeft size={15} />
-              <span>Reading Desk</span>
-            </button>
-            <div className="bookshelf-heading">
-              <h1>Library</h1>
-              <span className="bookshelf-subtitle">
-                {bundles.length} {bundles.length === 1 ? "document" : "documents"} · auto-saved locally
-              </span>
+            <div className="home-brand-block">
+              <span className="brand-nib brand-nib--lg">M</span>
+              <div className="bookshelf-heading">
+                <h1>Marginalia</h1>
+                <span className="bookshelf-subtitle">
+                  {bundles.length} {bundles.length === 1 ? "document" : "documents"} · auto-saved locally
+                </span>
+              </div>
             </div>
           </div>
 
@@ -213,17 +288,114 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            className="bookshelf-primary-btn"
-            onClick={() => {
-              onOpenPdfPicker();
-            }}
-          >
-            <FileUp size={15} />
-            <span>Open PDF</span>
-          </button>
+          <div className="bookshelf-header-actions">
+            <button
+              type="button"
+              className={`bookshelf-back-btn ${selectMode ? "bookshelf-back-btn--active" : ""}`}
+              title="Select multiple documents to delete"
+              onClick={handleToggleSelectMode}
+            >
+              <CheckSquare size={14} />
+              <span>{selectMode ? "Done" : "Select"}</span>
+            </button>
+
+            <button
+              type="button"
+              className="bookshelf-back-btn"
+              title="Create a 100% full backup or import a previous backup"
+              onClick={onOpenBackupModal}
+            >
+              <HardDrive size={14} />
+              <span>Backup &amp; Import</span>
+            </button>
+
+            <button
+              type="button"
+              className="bookshelf-primary-btn"
+              onClick={onOpenPdfPicker}
+            >
+              <FileUp size={15} />
+              <span>Open PDF</span>
+            </button>
+
+            {hasActiveSession && (
+              <button
+                type="button"
+                className="bookshelf-back-btn"
+                title="Return to your active reading desk"
+                onClick={onResumeReading}
+              >
+                <span>Resume</span>
+                <ArrowRight size={14} />
+              </button>
+            )}
+
+            <ThemePicker
+              family={themeFamily}
+              appearance={appearance}
+              onChangeFamily={onChangeThemeFamily}
+              onChangeAppearance={onChangeAppearance}
+            />
+          </div>
         </header>
+
+        {/* Batch Select & Delete Action Bar */}
+        {selectMode && (
+          <div className="bookshelf-select-bar" role="region" aria-label="Batch selection actions">
+            <span className="bookshelf-select-count">
+              {selectedIds.size} selected
+            </span>
+            <div className="bookshelf-select-btns">
+              <button
+                type="button"
+                className="bookshelf-chip"
+                onClick={handleSelectAllFiltered}
+              >
+                Select All ({filteredBundles.length})
+              </button>
+              <button
+                type="button"
+                className="bookshelf-chip"
+                disabled={selectedIds.size === 0}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setConfirmBulkDelete(false);
+                }}
+              >
+                Clear
+              </button>
+
+              {confirmBulkDelete ? (
+                <div className="book-delete-confirm">
+                  <button
+                    type="button"
+                    className="book-delete-yes"
+                    onClick={() => void handleBulkDeleteConfirmed()}
+                  >
+                    Confirm Delete ({selectedIds.size})
+                  </button>
+                  <button
+                    type="button"
+                    className="book-delete-no"
+                    onClick={() => setConfirmBulkDelete(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="bookshelf-danger-btn"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => setConfirmBulkDelete(true)}
+                >
+                  <Trash2 size={13} />
+                  <span>Delete Selected ({selectedIds.size})</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Global Search Results Section */}
         {query.trim().length > 0 && (
@@ -360,13 +532,14 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             <div className="bookshelf-empty-state">
               <BookOpen size={28} />
               <h3>No documents in this filter yet</h3>
-              <p>Open a PDF or clip any article from the Chrome Extension to add it to your shelf.</p>
+              <p>Open a PDF, clip any article from Chrome, or import a Marginalia backup.</p>
             </div>
           ) : (
             <div className="bookshelf-grid">
               {filteredBundles.map((bundle) => {
                 const { meta } = bundle;
-                const isActive = meta.id === activeDocId;
+                const isActive = hasActiveSession && meta.id === activeDocId;
+                const isSelected = selectedIds.has(meta.id);
                 const highlightCount = bundle.highlights?.length ?? 0;
                 const stickyCount = bundle.stickies?.length ?? 0;
                 const strokeCount = bundle.strokes?.length ?? 0;
@@ -380,18 +553,22 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 return (
                   <article
                     key={meta.id}
-                    className={`book-card ${isActive ? "book-card--active" : ""}`}
+                    className={`book-card ${isActive ? "book-card--active" : ""} ${isSelected ? "book-card--selected" : ""}`}
                   >
                     {/* Visual Book / Page Cover Preview */}
                     <div
                       className={`book-cover book-cover--${meta.source}`}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onOpenDocument(meta.id)}
+                      onClick={() => {
+                        if (selectMode) toggleSelectDoc(meta.id);
+                        else onOpenDocument(meta.id);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onOpenDocument(meta.id);
+                          if (selectMode) toggleSelectDoc(meta.id);
+                          else onOpenDocument(meta.id);
                         }
                       }}
                     >
@@ -407,7 +584,17 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                           )}
                           <span>{sourceLabel(meta.source)}</span>
                         </span>
-                        {isActive && <span className="book-open-badge">Open</span>}
+
+                        {selectMode ? (
+                          <span
+                            className={`book-select-check ${isSelected ? "book-select-check--checked" : ""}`}
+                            aria-checked={isSelected}
+                          >
+                            {isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
+                          </span>
+                        ) : (
+                          isActive && <span className="book-open-badge">Open</span>
+                        )}
                       </div>
 
                       <div className="book-cover-excerpt">
@@ -458,22 +645,27 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                         <div className="book-card-title-row">
                           <h3
                             title={meta.title}
-                            onClick={() => onOpenDocument(meta.id)}
+                            onClick={() => {
+                              if (selectMode) toggleSelectDoc(meta.id);
+                              else onOpenDocument(meta.id);
+                            }}
                           >
                             {meta.title}
                           </h3>
-                          <button
-                            type="button"
-                            className="book-icon-btn"
-                            title="Rename document"
-                            aria-label={`Rename ${meta.title}`}
-                            onClick={() => {
-                              setEditingTitleId(meta.id);
-                              setTitleDraft(meta.title);
-                            }}
-                          >
-                            <Pencil size={12} />
-                          </button>
+                          {!selectMode && (
+                            <button
+                              type="button"
+                              className="book-icon-btn"
+                              title="Rename document"
+                              aria-label={`Rename ${meta.title}`}
+                              onClick={() => {
+                                setEditingTitleId(meta.id);
+                                setTitleDraft(meta.title);
+                              }}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -491,87 +683,112 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                         {(meta.tags ?? []).map((tag) => (
                           <span key={tag} className="book-tag-chip">
                             #{tag}
-                            <button
-                              type="button"
-                              aria-label={`Remove tag ${tag}`}
-                              onClick={() => void removeTag(bundle, tag)}
-                            >
-                              <X size={10} />
-                            </button>
+                            {!selectMode && (
+                              <button
+                                type="button"
+                                aria-label={`Remove tag ${tag}`}
+                                onClick={() => void removeTag(bundle, tag)}
+                              >
+                                <X size={10} />
+                              </button>
+                            )}
                           </span>
                         ))}
 
-                        {isAddingTag ? (
-                          <form
-                            className="book-tag-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void commitAddTag(bundle);
-                            }}
-                          >
-                            <input
-                              type="text"
-                              value={tagDraft}
-                              placeholder="tag name"
-                              autoFocus
-                              onChange={(e) => setTagDraft(e.target.value)}
-                              onBlur={() => void commitAddTag(bundle)}
-                            />
-                          </form>
-                        ) : (
-                          <button
-                            type="button"
-                            className="book-add-tag-btn"
-                            onClick={() => {
-                              setAddingTagId(meta.id);
-                              setTagDraft("");
-                            }}
-                          >
-                            <Plus size={10} />
-                            <span>tag</span>
-                          </button>
-                        )}
+                        {!selectMode &&
+                          (isAddingTag ? (
+                            <form
+                              className="book-tag-form"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void commitAddTag(bundle);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                value={tagDraft}
+                                placeholder="tag name"
+                                autoFocus
+                                onChange={(e) => setTagDraft(e.target.value)}
+                                onBlur={() => void commitAddTag(bundle)}
+                              />
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              className="book-add-tag-btn"
+                              onClick={() => {
+                                setAddingTagId(meta.id);
+                                setTagDraft("");
+                              }}
+                            >
+                              <Plus size={10} />
+                              <span>tag</span>
+                            </button>
+                          ))}
                       </div>
 
                       <div className="book-card-actions">
-                        <button
-                          type="button"
-                          className="book-open-btn"
-                          onClick={() => onOpenDocument(meta.id)}
-                        >
-                          {isActive ? "Continue Reading" : "Open"}
-                        </button>
-
-                        {isConfirmingDelete ? (
-                          <div className="book-delete-confirm">
-                            <button
-                              type="button"
-                              className="book-delete-yes"
-                              onClick={() => {
-                                setConfirmDeleteId(null);
-                                void onDeleteDocument(meta.id);
-                              }}
-                            >
-                              Delete
-                            </button>
-                            <button
-                              type="button"
-                              className="book-delete-no"
-                              onClick={() => setConfirmDeleteId(null)}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
+                        {selectMode ? (
                           <button
                             type="button"
-                            className="book-icon-btn book-icon-btn--danger"
-                            title="Delete document and its annotations"
-                            aria-label={`Delete ${meta.title}`}
-                            onClick={() => setConfirmDeleteId(meta.id)}
+                            className="book-open-btn"
+                            onClick={() => toggleSelectDoc(meta.id)}
                           >
-                            <Trash2 size={13} />
+                            {isSelected ? "Selected" : "Select"}
                           </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="book-open-btn"
+                              onClick={() => onOpenDocument(meta.id)}
+                            >
+                              {isActive ? "Continue Reading" : "Open"}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="book-icon-btn"
+                              title="Export document & all notes as PDF"
+                              aria-label={`Export ${meta.title} as PDF`}
+                              onClick={() => onExportDocumentPdf(meta.id)}
+                            >
+                              <Download size={13} />
+                            </button>
+
+                            {isConfirmingDelete ? (
+                              <div className="book-delete-confirm">
+                                <button
+                                  type="button"
+                                  className="book-delete-yes"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    void onDeleteDocument(meta.id);
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  className="book-delete-no"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="book-icon-btn book-icon-btn--danger"
+                                title="Delete document and its annotations"
+                                aria-label={`Delete ${meta.title}`}
+                                onClick={() => setConfirmDeleteId(meta.id)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
