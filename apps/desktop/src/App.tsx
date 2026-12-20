@@ -1732,7 +1732,7 @@ export function App() {
                 <span
                   className={`save-state-dot ${saveState === "saving" ? "save-state-dot--saving" : ""}`}
                   title={
-                    saveState === "saving" ? "Saving locally…" : "All changes auto-saved locally"
+                    saveState === "saving" ? "Saving locally…" : "All changes saved locally"
                   }
                 />
                 <ChevronDown size={13} className="doc-switcher-chevron" />
@@ -1747,7 +1747,7 @@ export function App() {
                   <div className="doc-switcher-header">
                     <span>Saved Notes ({libraryBundles.length})</span>
                     <span className="doc-switcher-status">
-                      {saveState === "saving" ? "Saving…" : "Auto-saved"}
+                      {saveState === "saving" ? "Saving…" : "Saved locally"}
                     </span>
                   </div>
 

@@ -115,6 +115,19 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const deleteHoldTimerRef = useRef<number | null>(null);
+  const deleteHoldTriggeredRef = useRef(false);
+
+  const clearDeleteHold = () => {
+    if (deleteHoldTimerRef.current !== null) {
+      window.clearTimeout(deleteHoldTimerRef.current);
+      deleteHoldTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearDeleteHold();
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -200,14 +213,24 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     });
   };
 
-  const handleToggleSelectMode = () => {
-    setSelectMode((v) => {
-      if (v) {
-        setSelectedIds(new Set());
-        setConfirmBulkDelete(false);
-      }
-      return !v;
-    });
+  const handleExitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
+  };
+
+  const handleDeletePointerDown = (docId: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.stopPropagation();
+    deleteHoldTriggeredRef.current = false;
+    clearDeleteHold();
+    deleteHoldTimerRef.current = window.setTimeout(() => {
+      deleteHoldTriggeredRef.current = true;
+      setConfirmDeleteId(null);
+      setConfirmBulkDelete(false);
+      setSelectMode(true);
+      setSelectedIds(new Set([docId]));
+    }, 420);
   };
 
   const handleSelectAllFiltered = () => {
@@ -257,7 +280,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
               <div className="bookshelf-heading">
                 <h1>Marginalia</h1>
                 <span className="bookshelf-subtitle">
-                  {bundles.length} {bundles.length === 1 ? "document" : "documents"} · auto-saved locally
+                  {bundles.length} {bundles.length === 1 ? "document" : "documents"} · saved locally
                 </span>
               </div>
             </div>
@@ -289,16 +312,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           </div>
 
           <div className="bookshelf-header-actions">
-            <button
-              type="button"
-              className={`bookshelf-back-btn ${selectMode ? "bookshelf-back-btn--active" : ""}`}
-              title="Select multiple documents to delete"
-              onClick={handleToggleSelectMode}
-            >
-              <CheckSquare size={14} />
-              <span>{selectMode ? "Done" : "Select"}</span>
-            </button>
-
             <button
               type="button"
               className="bookshelf-back-btn"
@@ -393,6 +406,14 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   <span>Delete Selected ({selectedIds.size})</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                className="bookshelf-chip"
+                onClick={handleExitSelectMode}
+              >
+                Done
+              </button>
             </div>
           </div>
         )}
@@ -781,9 +802,19 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                               <button
                                 type="button"
                                 className="book-icon-btn book-icon-btn--danger"
-                                title="Delete document and its annotations"
+                                title="Delete document (hold to select multiple)"
                                 aria-label={`Delete ${meta.title}`}
-                                onClick={() => setConfirmDeleteId(meta.id)}
+                                onPointerDown={(e) => handleDeletePointerDown(meta.id, e)}
+                                onPointerUp={clearDeleteHold}
+                                onPointerLeave={clearDeleteHold}
+                                onPointerCancel={clearDeleteHold}
+                                onClick={() => {
+                                  if (deleteHoldTriggeredRef.current) {
+                                    deleteHoldTriggeredRef.current = false;
+                                    return;
+                                  }
+                                  setConfirmDeleteId(meta.id);
+                                }}
                               >
                                 <Trash2 size={13} />
                               </button>
