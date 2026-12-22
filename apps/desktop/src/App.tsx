@@ -37,6 +37,7 @@ import {
   type Rect,
   type StickyAnchor,
   type StickyNote,
+  type TextBoxNote,
   type TextHighlight,
 } from "@marginalia/shared";
 import { ReadingCanvas } from "./canvas/ReadingCanvas";
@@ -69,6 +70,7 @@ import {
   type ActiveTool,
   type BoardMode,
   type DockEdge,
+  type EraserMode,
   type HistoryState,
   type PencilMode,
   type StoredThemePrefs,
@@ -225,6 +227,22 @@ export function App() {
 
   const [activeTool, setActiveTool] = useState<ActiveTool>("pencil-tool");
   const [pencilMode, setPencilMode] = useState<PencilMode>("thin");
+  const [eraserMode, setEraserMode] = useState<EraserMode>(() => {
+    try {
+      return localStorage.getItem("marginalia.eraserMode.v1") === "partial" ? "partial" : "stroke";
+    } catch {
+      return "stroke";
+    }
+  });
+  const [eraserSize, setEraserSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("marginalia.eraserSize.v1"));
+      return Number.isFinite(saved) && saved >= 8 && saved <= 36 ? saved : 14;
+    } catch {
+      return 14;
+    }
+  });
+  const [focusedTextBoxId, setFocusedTextBoxId] = useState<string | null>(null);
 
   const initialInks = loadSavedInkColors();
   const initialCustom = loadSavedCustomColors();
@@ -279,6 +297,22 @@ export function App() {
       // Ignore storage errors
     }
   }, [pencilOnly]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.eraserMode.v1", eraserMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [eraserMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.eraserSize.v1", String(eraserSize));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [eraserSize]);
   const [penDetected, setPenDetected] = useState<boolean>(false);
   const [statusHint, setStatusHint] = useState<string | null>(null);
 
@@ -424,6 +458,7 @@ export function App() {
       highlights: curPresent.highlights,
       callouts: [],
       stickies: curPresent.stickies,
+      textBoxes: curPresent.textBoxes,
       viewState: {
         deviceId: getDeviceId(),
         cameraX: curCam.x,
@@ -519,6 +554,7 @@ export function App() {
       strokes: bundle.strokes ?? [],
       highlights: bundle.highlights ?? [],
       stickies: bundle.stickies ?? [],
+      textBoxes: bundle.textBoxes ?? [],
     };
     const nextBoardMode: BoardMode = bundle.viewState?.boardMode ?? "continuous";
     const nextCamera: CameraState = bundle.viewState
@@ -935,7 +971,7 @@ export function App() {
 
         docMetaRef.current = nextMeta;
         framesRef.current = loaded.frames;
-        historyPresentRef.current = { strokes: [], highlights: [], stickies: [] };
+        historyPresentRef.current = { strokes: [], highlights: [], stickies: [], textBoxes: [] };
         cameraRef.current = nextCam;
         boardModeRef.current = "continuous";
         pdfBytesRef.current = bytes;
@@ -1036,7 +1072,7 @@ export function App() {
 
         docMetaRef.current = nextMeta;
         framesRef.current = initialFrames;
-        historyPresentRef.current = { strokes: [], highlights: [], stickies: [] };
+        historyPresentRef.current = { strokes: [], highlights: [], stickies: [], textBoxes: [] };
         cameraRef.current = nextCam;
         boardModeRef.current = "continuous";
         pdfBytesRef.current = undefined;
@@ -1128,7 +1164,7 @@ export function App() {
 
           docMetaRef.current = nextMeta;
           framesRef.current = loaded.frames;
-          historyPresentRef.current = { strokes: [], highlights: [], stickies: [] };
+          historyPresentRef.current = { strokes: [], highlights: [], stickies: [], textBoxes: [] };
           cameraRef.current = nextCam;
           boardModeRef.current = "continuous";
           pdfBytesRef.current = bytes;
@@ -1437,6 +1473,19 @@ export function App() {
     [],
   );
 
+  const handleReplaceAnnotations = useCallback(
+    (nextStrokes: InkStroke[], nextHighlights: TextHighlight[]) => {
+      setHistory((prev) =>
+        pushHistory(prev, {
+          ...prev.present,
+          strokes: nextStrokes,
+          highlights: nextHighlights,
+        }),
+      );
+    },
+    [],
+  );
+
   const spawnLinkedSticky = useCallback(
     (pageId: string, anchorRect: Rect, highlightId?: string) => {
       const frame = frames.find((f) => f.id === pageId);
@@ -1634,6 +1683,55 @@ export function App() {
     );
   }, []);
 
+  // Global Frameless Text Box (Pen-to-Text / Keyboard tool T)
+  const handleCreateTextBoxAtWorld = useCallback(
+    (worldX: number, worldY: number) => {
+      const hitPage = findPageAtWorldPoint(worldX, worldY, frames, 0);
+      const now = new Date().toISOString();
+      const tb: TextBoxNote = {
+        id: makeEntityId("tb"),
+        space: hitPage ? "page" : "world",
+        pageId: hitPage?.id,
+        x: hitPage ? worldX - hitPage.x - 6 : worldX - 6,
+        y: hitPage ? worldY - hitPage.y - 12 : worldY - 12,
+        width: 240,
+        text: "",
+        color: penColor,
+        fontSize: 15,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setHistory((prev) =>
+        pushHistory(prev, {
+          ...prev.present,
+          textBoxes: [...prev.present.textBoxes, tb],
+        }),
+      );
+      setFocusedTextBoxId(tb.id);
+    },
+    [frames, penColor],
+  );
+
+  const handleUpdateTextBox = useCallback((id: string, patch: Partial<TextBoxNote>) => {
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        textBoxes: prev.present.textBoxes.map((tb) => (tb.id === id ? { ...tb, ...patch } : tb)),
+      },
+    }));
+  }, []);
+
+  const handleDeleteTextBox = useCallback((id: string) => {
+    setFocusedTextBoxId((curr) => (curr === id ? null : curr));
+    setHistory((prev) =>
+      pushHistory(prev, {
+        ...prev.present,
+        textBoxes: prev.present.textBoxes.filter((tb) => tb.id !== id),
+      }),
+    );
+  }, []);
+
   const handleDeleteHighlight = useCallback((highlightId: string) => {
     setHistory((prev) => {
       const target = prev.present.highlights.find((h) => h.id === highlightId);
@@ -1674,12 +1772,20 @@ export function App() {
 
   const handleClearCanvas = useCallback(() => {
     const p = history.present;
-    if (p.strokes.length === 0 && p.highlights.length === 0 && p.stickies.length === 0) {
+    if (
+      p.strokes.length === 0 &&
+      p.highlights.length === 0 &&
+      p.stickies.length === 0 &&
+      p.textBoxes.length === 0
+    ) {
       return;
     }
     setLinkingStickyId(null);
+    setFocusedTextBoxId(null);
     setDismissNoteSignal((n) => n + 1);
-    setHistory((prev) => pushHistory(prev, { strokes: [], highlights: [], stickies: [] }));
+    setHistory((prev) =>
+      pushHistory(prev, { strokes: [], highlights: [], stickies: [], textBoxes: [] }),
+    );
   }, [history.present]);
 
   const handleSetZoomPercent = useCallback((pct: number) => {
@@ -1757,6 +1863,7 @@ export function App() {
               strokes: res.strokes,
               highlights: res.highlights,
               stickies: res.stickies,
+              textBoxes: prev.present.textBoxes,
             }),
           );
           setDismissNoteSignal((n) => n + 1);
@@ -1989,6 +2096,9 @@ export function App() {
         case "s":
           setActiveTool("sticky");
           break;
+        case "t":
+          setActiveTool("textbox");
+          break;
         case "e":
           setActiveTool("eraser");
           break;
@@ -2012,7 +2122,8 @@ export function App() {
   }, [activeView, backupModalOpen, handleGoHome, handleRedo, handleSnapReadingWidth, handleUndo]);
 
   const drawerCount = history.present.highlights.length + history.present.stickies.length;
-  const totalAnnotations = history.present.strokes.length + drawerCount;
+  const totalAnnotations =
+    history.present.strokes.length + drawerCount + history.present.textBoxes.length;
 
   return (
     <main
@@ -2390,69 +2501,6 @@ export function App() {
               <span>{boardMode === "freeform" ? "Freeform" : "Scroll"}</span>
             </button>
 
-            {/* Zoom Readout -> Opens Pen-Friendly Vertical Zoom Slider Popover */}
-            <div className="export-menu-anchor" ref={zoomMenuRef}>
-              <button
-                type="button"
-                className={`chrome-btn ${zoomMenuOpen ? "chrome-btn--active" : ""}`}
-                title="Zoom slider (click to drag up/down with mouse or pencil)"
-                aria-expanded={zoomMenuOpen}
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setExportMenuOpen(false);
-                  setAddMenuOpen(false);
-                  setZoomMenuOpen((v) => !v);
-                }}
-              >
-                <Maximize2 size={14} />
-                <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
-              </button>
-
-              {zoomMenuOpen && (
-                <div className="zoom-slider-popover" role="dialog" aria-label="Zoom slider">
-                  <button
-                    type="button"
-                    className="zoom-step-btn"
-                    title="Zoom in (+)"
-                    onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) + 15)}
-                  >
-                    <Plus size={14} />
-                  </button>
-                  <div className="zoom-vertical-wrap">
-                    <input
-                      type="range"
-                      min={35}
-                      max={320}
-                      step={5}
-                      value={Math.round(camera.scale * 100)}
-                      aria-label="Zoom percentage"
-                      className="zoom-vertical-slider"
-                      onChange={(e) => handleSetZoomPercent(Number(e.target.value))}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="zoom-step-btn"
-                    title="Zoom out (-)"
-                    onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) - 15)}
-                  >
-                    <Minus size={14} />
-                  </button>
-                  <span className="zoom-popover-pct">{Math.round(camera.scale * 100)}%</span>
-                  <button
-                    type="button"
-                    className="zoom-fit-btn"
-                    onClick={() => {
-                      handleSnapReadingWidth();
-                      setZoomMenuOpen(false);
-                    }}
-                  >
-                    Fit Width
-                  </button>
-                </div>
-              )}
-            </div>
-
             <button
               type="button"
               className={`chrome-btn hold-ring-btn ${holdingClear ? "hold-ring-btn--active" : ""}`}
@@ -2524,13 +2572,20 @@ export function App() {
             strokes={history.present.strokes}
             highlights={history.present.highlights}
             stickies={history.present.stickies}
+            textBoxes={history.present.textBoxes}
+            focusedTextBoxId={focusedTextBoxId}
+            onFocusTextBox={setFocusedTextBoxId}
             linkingStickyId={linkingStickyId}
             pulsingHighlightId={pulsingHighlightId}
             onCommitInkAndHighlight={handleCommitInkAndHighlight}
             onEraseItems={handleEraseItems}
+            onReplaceAnnotations={handleReplaceAnnotations}
             onCreateStickyForHighlight={handleCreateStickyForHighlight}
             onCreateStickyForPoint={handleCreateStickyForPoint}
             onCreateStickyAtWorld={handleCreateStickyAtWorld}
+            onCreateTextBoxAtWorld={handleCreateTextBoxAtWorld}
+            onUpdateTextBox={handleUpdateTextBox}
+            onDeleteTextBox={handleDeleteTextBox}
             onToggleLinkMode={handleToggleLinkMode}
             onLinkLineToSticky={handleLinkLineToSticky}
             onUpdateSticky={handleUpdateSticky}
@@ -2539,6 +2594,8 @@ export function App() {
             onCameraChange={setCamera}
             activeTool={activeTool}
             pencilMode={pencilMode}
+            eraserMode={eraserMode}
+            eraserSize={eraserSize}
             strokeColor={activeColor}
             noteInkColor={penColor}
             strokeSize={strokeSize}
@@ -2570,12 +2627,83 @@ export function App() {
             onDeleteSticky={handleDeleteSticky}
           />
 
+          {/* Bottom-Left Floating Zoom Control (Pen-Friendly Vertical Slider opening upward) */}
+          <div className="zoom-corner-dock" ref={zoomMenuRef}>
+            {zoomMenuOpen && (
+              <div
+                className="zoom-slider-popover zoom-slider-popover--bottom-left"
+                role="dialog"
+                aria-label="Zoom slider"
+              >
+                <button
+                  type="button"
+                  className="zoom-step-btn"
+                  title="Zoom in (+)"
+                  onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) + 15)}
+                >
+                  <Plus size={14} />
+                </button>
+                <div className="zoom-vertical-wrap">
+                  <input
+                    type="range"
+                    min={35}
+                    max={320}
+                    step={5}
+                    value={Math.round(camera.scale * 100)}
+                    aria-label="Zoom percentage"
+                    className="zoom-vertical-slider"
+                    onChange={(e) => handleSetZoomPercent(Number(e.target.value))}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="zoom-step-btn"
+                  title="Zoom out (-)"
+                  onClick={() => handleSetZoomPercent(Math.round(camera.scale * 100) - 15)}
+                >
+                  <Minus size={14} />
+                </button>
+                <span className="zoom-popover-pct">{Math.round(camera.scale * 100)}%</span>
+                <button
+                  type="button"
+                  className="zoom-fit-btn"
+                  onClick={() => {
+                    handleSnapReadingWidth();
+                    setZoomMenuOpen(false);
+                  }}
+                >
+                  Fit Width
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`chrome-btn zoom-corner-btn ${zoomMenuOpen ? "chrome-btn--active" : ""}`}
+              title="Zoom slider (click to drag up/down with mouse or pencil)"
+              aria-expanded={zoomMenuOpen}
+              onClick={() => {
+                setSwitcherOpen(false);
+                setExportMenuOpen(false);
+                setAddMenuOpen(false);
+                setZoomMenuOpen((v) => !v);
+              }}
+            >
+              <Maximize2 size={14} />
+              <span className="zoom-readout">{Math.round(camera.scale * 100)}%</span>
+            </button>
+          </div>
+
           {/* Movable Floating Art-App Tool Pill */}
           <FloatingToolPill
             activeTool={activeTool}
             onSelectTool={setActiveTool}
             pencilMode={pencilMode}
             onChangePencilMode={setPencilMode}
+            eraserMode={eraserMode}
+            onChangeEraserMode={setEraserMode}
+            eraserSize={eraserSize}
+            onChangeEraserSize={setEraserSize}
             customColors={activeCustomColors}
             onAddCustomColor={handleAddCustomColor}
             strokeColor={activeColor}

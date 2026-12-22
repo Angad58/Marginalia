@@ -67,7 +67,7 @@ export function searchLibraryBundles(
       }
     }
 
-    // 3. Match sticky notes
+    // 3. Match sticky notes & freeform text boxes
     for (const st of bundle.stickies ?? []) {
       if (st.typedText.toLowerCase().includes(q)) {
         const pageNum = st.pageId
@@ -84,6 +84,21 @@ export function searchLibraryBundles(
           snippet: st.typedText.trim(),
           pageNumber: pageNum,
           stickyId: st.id,
+        });
+      }
+    }
+
+    for (const tb of bundle.textBoxes ?? []) {
+      if (tb.text.toLowerCase().includes(q)) {
+        const pageNum = tb.pageId ? pageIndexById.get(tb.pageId) : undefined;
+        hits.push({
+          id: `tb-${meta.id}-${tb.id}`,
+          docId: meta.id,
+          docTitle: meta.title,
+          docSource: meta.source,
+          kind: "sticky",
+          snippet: tb.text.trim(),
+          pageNumber: pageNum,
         });
       }
     }

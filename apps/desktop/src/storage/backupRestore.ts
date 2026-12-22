@@ -4,6 +4,7 @@ import type {
   MarginCallout,
   PageFrame,
   StickyNote,
+  TextBoxNote,
   TextHighlight,
   ViewState,
 } from "@marginalia/shared";
@@ -35,6 +36,7 @@ export interface SerializedDocumentBundle {
   highlights: TextHighlight[];
   callouts: MarginCallout[];
   stickies: StickyNote[];
+  textBoxes?: TextBoxNote[];
   viewState?: ViewState;
   pdfBase64?: string;
   snapshotHtml?: string;
@@ -88,6 +90,7 @@ export function serializeBundleForBackup(bundle: StoredDocumentBundle): Serializ
     highlights: bundle.highlights ?? [],
     callouts: bundle.callouts ?? [],
     stickies: bundle.stickies ?? [],
+    textBoxes: bundle.textBoxes ?? [],
     viewState: bundle.viewState,
     pdfBase64:
       bundle.pdfBytes && bundle.pdfBytes.byteLength > 0
@@ -110,6 +113,7 @@ export function deserializeBundleFromBackup(
     highlights: Array.isArray(serialized.highlights) ? serialized.highlights : [],
     callouts: Array.isArray(serialized.callouts) ? serialized.callouts : [],
     stickies: Array.isArray(serialized.stickies) ? serialized.stickies : [],
+    textBoxes: Array.isArray(serialized.textBoxes) ? serialized.textBoxes : [],
     viewState: serialized.viewState,
     pdfBytes:
       typeof serialized.pdfBase64 === "string" && serialized.pdfBase64.length > 0

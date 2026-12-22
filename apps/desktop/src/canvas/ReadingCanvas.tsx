@@ -3,6 +3,7 @@ import { GripHorizontal, StickyNote as StickyIcon, Trash2 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   clampZoom,
+  eraseStrokePartial,
   findPageAtWorldPoint,
   hitTestStroke,
   pageLocalToWorld,
@@ -17,9 +18,11 @@ import {
   type PageFrame,
   type Rect,
   type StickyNote,
+  type TextBoxNote,
   type TextHighlight,
 } from "@marginalia/shared";
 import { StickyNoteLayer } from "../annotations/StickyNoteLayer";
+import { TextBoxLayer } from "../annotations/TextBoxLayer";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
 import { WebSnapshotView } from "../documents/WebSnapshotView";
@@ -39,7 +42,7 @@ import {
   type TextWordSpan,
 } from "../ink/UnderlineTextMatcher";
 import { computeVelocityTilt, ScrollSettleGate } from "../motion/motionEngine";
-import type { ActiveTool, BoardMode, PencilMode, ThemeMode } from "../state/studioState";
+import type { ActiveTool, BoardMode, EraserMode, PencilMode, ThemeMode } from "../state/studioState";
 
 interface ReadingCanvasProps {
   docSource: "demo" | "pdf" | "web";
@@ -52,13 +55,20 @@ interface ReadingCanvasProps {
   strokes: InkStroke[];
   highlights: TextHighlight[];
   stickies: StickyNote[];
+  textBoxes: TextBoxNote[];
+  focusedTextBoxId: string | null;
+  onFocusTextBox: (id: string | null) => void;
   linkingStickyId: string | null;
   pulsingHighlightId: string | null;
   onCommitInkAndHighlight: (stroke: InkStroke | null, highlight: TextHighlight | null) => void;
   onEraseItems: (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => void;
+  onReplaceAnnotations: (strokes: InkStroke[], highlights: TextHighlight[]) => void;
   onCreateStickyForHighlight: (highlight: TextHighlight) => void;
   onCreateStickyForPoint: (pageId: string, anchorRect: Rect) => void;
   onCreateStickyAtWorld: (worldX: number, worldY: number) => void;
+  onCreateTextBoxAtWorld: (worldX: number, worldY: number) => void;
+  onUpdateTextBox: (id: string, patch: Partial<TextBoxNote>) => void;
+  onDeleteTextBox: (id: string) => void;
   onToggleLinkMode: (stickyId: string) => void;
   onLinkLineToSticky: (
     stickyId: string,
@@ -74,6 +84,8 @@ interface ReadingCanvasProps {
   onCameraChange: (next: CameraState) => void;
   activeTool: ActiveTool;
   pencilMode: PencilMode;
+  eraserMode: EraserMode;
+  eraserSize: number;
   strokeColor: string;
   noteInkColor: string;
   strokeSize: number;
@@ -157,13 +169,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   strokes,
   highlights,
   stickies,
+  textBoxes,
+  focusedTextBoxId,
+  onFocusTextBox,
   linkingStickyId,
   pulsingHighlightId,
   onCommitInkAndHighlight,
   onEraseItems,
+  onReplaceAnnotations,
   onCreateStickyForHighlight,
   onCreateStickyForPoint,
   onCreateStickyAtWorld,
+  onCreateTextBoxAtWorld,
+  onUpdateTextBox,
+  onDeleteTextBox,
   onToggleLinkMode,
   onLinkLineToSticky,
   onUpdateSticky,
@@ -172,6 +191,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   onCameraChange,
   activeTool,
   pencilMode,
+  eraserMode,
+  eraserSize,
   strokeColor,
   noteInkColor,
   strokeSize,
@@ -464,8 +485,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
 
   const eraserRef = useRef<{
     pointerId: number;
+    mode: EraserMode;
     erasedStrokeIds: Set<string>;
     erasedHighlightIds: Set<string>;
+    workingStrokes: InkStroke[];
+    workingHighlights: TextHighlight[];
+    changed: boolean;
+    cursorWorld: { x: number; y: number } | null;
   } | null>(null);
 
   const frameDragRef = useRef<{
@@ -506,7 +532,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     const canvas = wetCanvasRef.current;
     if (!canvas) return;
     const active = activeStrokeRef.current;
-    if (!active) {
+    const eraser = eraserRef.current;
+    if (!active && !(eraser && eraser.cursorWorld)) {
       const ctx = wetCtxRef.current ?? canvas.getContext("2d");
       if (ctx) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -531,6 +558,31 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     ctx.clearRect(0, 0, targetW, targetH);
     ctx.setTransform(cam.scale * dpr, 0, 0, cam.scale * dpr, cam.x * dpr, cam.y * dpr);
 
+    // Subtle circular tip indicator while actively erasing (especially helpful in Partial Eraser mode!)
+    if (eraser && eraser.cursorWorld) {
+      const rWorld = eraserSize / Math.max(0.1, cam.scale);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(eraser.cursorWorld.x, eraser.cursorWorld.y, rWorld, 0, Math.PI * 2);
+      ctx.fillStyle =
+        eraser.mode === "partial" ? "rgba(214, 108, 72, 0.14)" : "rgba(180, 180, 180, 0.14)";
+      ctx.fill();
+      ctx.strokeStyle =
+        eraser.mode === "partial"
+          ? "rgba(214, 108, 72, 0.85)"
+          : themeRef.current === "light"
+            ? "rgba(30, 35, 42, 0.55)"
+            : "rgba(240, 240, 240, 0.65)";
+      ctx.lineWidth = 1.5 / cam.scale;
+      if (eraser.mode === "stroke") {
+        ctx.setLineDash([4 / cam.scale, 3 / cam.scale]);
+      }
+      ctx.stroke();
+      ctx.restore();
+      if (!active) return;
+    }
+
+    if (!active) return;
     const fMap = framesByIdRef.current;
 
     if (active.isLineAwareHighlight && active.previewHighlight) {
@@ -550,7 +602,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       ctx.stroke();
       ctx.restore();
     }
-  }, []);
+  }, [eraserSize]);
 
   /** Coalesces 240Hz HP Pen events to at most 1 wet-canvas draw per display frame */
   const renderWetLayer = useCallback(
@@ -582,10 +634,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       inkRerasterTimerRef.current = null;
     }
     const visibleStrokes = eraserRef.current
-      ? strokesRef.current.filter((s) => !eraserRef.current!.erasedStrokeIds.has(s.id))
+      ? eraserRef.current.mode === "partial"
+        ? eraserRef.current.workingStrokes
+        : strokesRef.current.filter((s) => !eraserRef.current!.erasedStrokeIds.has(s.id))
       : strokesRef.current;
     const visibleHighlights = eraserRef.current
-      ? highlightsRef.current.filter((h) => !eraserRef.current!.erasedHighlightIds.has(h.id))
+      ? eraserRef.current.mode === "partial"
+        ? eraserRef.current.workingHighlights
+        : highlightsRef.current.filter((h) => !eraserRef.current!.erasedHighlightIds.has(h.id))
       : highlightsRef.current;
 
     renderCommittedAnnotations(
@@ -868,13 +924,60 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     (wx: number, wy: number) => {
       const eraser = eraserRef.current;
       if (!eraser) return;
-      const radius = 14 / cameraRef.current.scale;
+      eraser.cursorWorld = { x: wx, y: wy };
+      const radius = eraserSize / Math.max(0.1, cameraRef.current.scale);
       let changed = false;
 
+      if (eraser.mode === "partial") {
+        const nextStrokes: InkStroke[] = [];
+        const completelyRemovedIds = new Set<string>();
+        for (const stroke of eraser.workingStrokes) {
+          const res = eraseStrokePartial(stroke, wx, wy, radius, framesById);
+          if (res.hit) {
+            changed = true;
+            if (res.replacementStrokes.length === 0) {
+              completelyRemovedIds.add(stroke.id);
+            }
+          }
+          nextStrokes.push(...res.replacementStrokes);
+        }
+
+        const nextHighlights: TextHighlight[] = [];
+        for (const hl of eraser.workingHighlights) {
+          if (
+            completelyRemovedIds.size > 0 &&
+            hl.linkedStrokeIds.length > 0 &&
+            hl.linkedStrokeIds.every((sid) => completelyRemovedIds.has(sid))
+          ) {
+            changed = true;
+            continue;
+          }
+          if (hl.source === "mouse-highlight" || hl.linkedStrokeIds.length === 0) {
+            const frame = framesById.get(hl.pageId);
+            if (frame && hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7)) {
+              changed = true;
+              continue;
+            }
+          }
+          nextHighlights.push(hl);
+        }
+
+        if (changed) {
+          eraser.workingStrokes = nextStrokes;
+          eraser.workingHighlights = nextHighlights;
+          eraser.changed = true;
+          rerasterCommittedInk(cameraRef.current);
+        }
+        renderWetLayer();
+        return;
+      }
+
+      // Whole-stroke eraser (default): erases the entire continuous stroke + linked highlight
       for (const stroke of strokesRef.current) {
         if (eraser.erasedStrokeIds.has(stroke.id)) continue;
         if (hitTestStroke(wx, wy, stroke, framesById, radius)) {
           eraser.erasedStrokeIds.add(stroke.id);
+          eraser.changed = true;
           changed = true;
           for (const hl of highlightsRef.current) {
             if (hl.linkedStrokeIds.includes(stroke.id)) {
@@ -891,6 +994,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         if (!frame) continue;
         if (hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7)) {
           eraser.erasedHighlightIds.add(hl.id);
+          eraser.changed = true;
           changed = true;
         }
       }
@@ -898,8 +1002,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (changed) {
         rerasterCommittedInk(cameraRef.current);
       }
+      renderWetLayer();
     },
-    [framesById, rerasterCommittedInk],
+    [eraserSize, framesById, renderWetLayer, rerasterCommittedInk],
   );
 
   const toLocalInkPoint = (
@@ -967,7 +1072,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     if (!el) return;
     if (
       (e.target as HTMLElement).closest(
-        ".paper-drag-bar, .margin-callout-card, .sticky-note-card, .sticky-folded-tab, .quick-callout-pill, .selection-action-bar",
+        ".paper-drag-bar, .margin-callout-card, .sticky-note-card, .sticky-folded-tab, .canvas-textbox-card, .quick-callout-pill, .selection-action-bar",
       )
     ) {
       return;
@@ -1034,14 +1139,32 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (tailEraser || (barrelPressed && barrelAction === "erase") || activeTool === "eraser") {
         e.preventDefault();
         el.setPointerCapture(e.pointerId);
+        const world = screenToWorld(sx, sy, cameraRef.current);
         eraserRef.current = {
           pointerId: e.pointerId,
+          mode: eraserMode,
           erasedStrokeIds: new Set(),
           erasedHighlightIds: new Set(),
+          workingStrokes: strokesRef.current,
+          workingHighlights: highlightsRef.current,
+          changed: false,
+          cursorWorld: world,
         };
-        const world = screenToWorld(sx, sy, cameraRef.current);
         sweepEraseAt(world.x, world.y);
-        onStatusHint(tailEraser || barrelPressed ? "HP Pen Eraser active" : "Eraser active");
+        onStatusHint(
+          eraserMode === "partial"
+            ? "Partial Eraser active"
+            : tailEraser || barrelPressed
+              ? "HP Pen Eraser active"
+              : "Stroke Eraser active",
+        );
+        return;
+      }
+
+      // Global Keyboard / Pen-to-Text tool: tap anywhere with HP Pen to place a text box for handwriting-to-text!
+      if (activeTool === "textbox") {
+        const world = screenToWorld(sx, sy, cameraRef.current);
+        onCreateTextBoxAtWorld(world.x, world.y);
         return;
       }
     }
@@ -1120,12 +1243,17 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       }
       if (activeTool === "eraser") {
         el.setPointerCapture(e.pointerId);
+        const world = screenToWorld(sx, sy, cameraRef.current);
         eraserRef.current = {
           pointerId: e.pointerId,
+          mode: eraserMode,
           erasedStrokeIds: new Set(),
           erasedHighlightIds: new Set(),
+          workingStrokes: strokesRef.current,
+          workingHighlights: highlightsRef.current,
+          changed: false,
+          cursorWorld: world,
         };
-        const world = screenToWorld(sx, sy, cameraRef.current);
         sweepEraseAt(world.x, world.y);
         return;
       }
@@ -1188,6 +1316,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     // 5. STICKY NOTE TOOL -> Drop a tactile foldable sticky anywhere on text or margins
     if (activeTool === "sticky") {
       onCreateStickyAtWorld(world.x, world.y);
+      return;
+    }
+
+    // 5b. GLOBAL TEXT BOX / PEN-TO-TEXT TOOL -> Drop a clean floating text box wherever you point!
+    if (activeTool === "textbox") {
+      onCreateTextBoxAtWorld(world.x, world.y);
       return;
     }
 
@@ -1456,11 +1590,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     }
 
     if (eraserRef.current?.pointerId === e.pointerId) {
-      const { erasedStrokeIds, erasedHighlightIds } = eraserRef.current;
+      const finishedEraser = eraserRef.current;
       eraserRef.current = null;
       onStatusHint(null);
-      if (erasedStrokeIds.size > 0 || erasedHighlightIds.size > 0) {
-        onEraseItems(erasedStrokeIds, erasedHighlightIds);
+      renderWetLayer(true);
+      if (finishedEraser.mode === "partial") {
+        if (finishedEraser.changed) {
+          onReplaceAnnotations(finishedEraser.workingStrokes, finishedEraser.workingHighlights);
+        }
+      } else if (
+        finishedEraser.erasedStrokeIds.size > 0 ||
+        finishedEraser.erasedHighlightIds.size > 0
+      ) {
+        onEraseItems(finishedEraser.erasedStrokeIds, finishedEraser.erasedHighlightIds);
       }
     }
 
@@ -1720,7 +1862,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           ? "select"
           : activeTool === "eraser"
             ? "eraser"
-            : activeTool === "sticky"
+            : activeTool === "sticky" || activeTool === "textbox"
               ? "place"
               : "draw";
 
@@ -2085,7 +2227,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         );
       })()}
 
-      {/* Unified GPU-Transformed Sticky Notes & Multi-Line Elastic Arrows Layer */}
+      {/* Unified GPU-Transformed Sticky Notes, Elastic Arrows & Frameless Text Boxes Layer */}
       <div
         ref={stickyWorldLayerRef}
         className="sticky-world-layer"
@@ -2098,11 +2240,27 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           cameraRef={cameraRef}
           renderZoom={pdfRenderZoom}
           theme={theme}
-          inkColor={noteInkColor}
+          activeTool={activeTool}
+          pencilMode={pencilMode}
+          inkColor={activeTool === "highlighter" ? strokeColor : noteInkColor}
+          strokeSize={strokeSize}
+          eraserMode={eraserMode}
+          eraserSize={eraserSize}
+          barrelAction={barrelAction}
           linkingStickyId={linkingStickyId}
           onToggleLinkMode={onToggleLinkMode}
           onUpdateSticky={onUpdateSticky}
           onDeleteSticky={onDeleteSticky}
+        />
+        <TextBoxLayer
+          textBoxes={textBoxes}
+          frames={frames}
+          cameraRef={cameraRef}
+          activeTool={activeTool}
+          focusedTextBoxId={focusedTextBoxId}
+          onFocusTextBox={onFocusTextBox}
+          onUpdateTextBox={onUpdateTextBox}
+          onDeleteTextBox={onDeleteTextBox}
         />
       </div>
 

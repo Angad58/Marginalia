@@ -859,6 +859,34 @@ export async function exportDocumentToPdf(
       for (const sticky of pageStickies) {
         drawStickyOnPdfPage(pdfPage, sticky, framesById, toPdfX, toPdfY, bodyFont, boldFont);
       }
+
+      // 5. Render freeform Text Boxes (typed or pen-to-text notes placed anywhere on page or margin)
+      const pageTextBoxes = (bundle.textBoxes ?? []).filter((tb) => {
+        if (!tb.text.trim()) return false;
+        if (tb.space === "page") return tb.pageId === frame.id;
+        return tb.y >= frame.y - 40 && tb.y <= frame.y + frame.height + 40;
+      });
+      for (const tb of pageTextBoxes) {
+        const owner = tb.space === "page" && tb.pageId ? framesById.get(tb.pageId) : undefined;
+        const wx = (owner?.x ?? 0) + tb.x;
+        const wy = (owner?.y ?? 0) + tb.y;
+        const tc = parseHexToRgb01(tb.color, { r: 0.12, g: 0.14, b: 0.16 });
+        const fSize = Math.max(9, tb.fontSize * 0.85 * scale);
+        const lines = wrapTextToLines(tb.text, bodyFont, fSize, Math.max(80, tb.width * scale));
+        let cursorY = toPdfY(wy + tb.fontSize);
+        for (const line of lines) {
+          if (line) {
+            pdfPage.drawText(line, {
+              x: toPdfX(wx + 4),
+              y: cursorY,
+              size: fSize,
+              font: bodyFont,
+              color: rgb(tc.r, tc.g, tc.b),
+            });
+          }
+          cursorY -= fSize * 1.38;
+        }
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { Eraser, Link2, Minimize2, PenTool, Pin, Trash2, Unlink2 } from "lucide-react";
+import { Link2, Minimize2, Pin, Trash2, Unlink2 } from "lucide-react";
 import {
   computeElasticArrowPath,
   findPageAtWorldPoint,
@@ -13,7 +13,13 @@ import {
   type TextHighlight,
 } from "@marginalia/shared";
 import { computeVelocityTilt } from "../motion/motionEngine";
-import { STICKY_PALETTE, type ThemeMode } from "../state/studioState";
+import {
+  STICKY_PALETTE,
+  type ActiveTool,
+  type EraserMode,
+  type PencilMode,
+  type ThemeMode,
+} from "../state/studioState";
 import { MiniInkPad } from "./MiniInkPad";
 
 interface StickyNoteLayerProps {
@@ -24,7 +30,13 @@ interface StickyNoteLayerProps {
   /** Debounced zoom scale (updates only after zoom settles) for crisp HiDPI sticky handwriting */
   renderZoom: number;
   theme: ThemeMode;
+  activeTool: ActiveTool;
+  pencilMode: PencilMode;
   inkColor: string;
+  strokeSize: number;
+  eraserMode: EraserMode;
+  eraserSize: number;
+  barrelAction: "erase" | "pan";
   linkingStickyId: string | null;
   onToggleLinkMode: (stickyId: string) => void;
   onUpdateSticky: (id: string, patch: Partial<StickyNote>) => void;
@@ -40,13 +52,18 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
   cameraRef,
   renderZoom,
   theme,
+  activeTool,
+  pencilMode,
   inkColor,
+  strokeSize,
+  eraserMode,
+  eraserSize,
+  barrelAction,
   linkingStickyId,
   onToggleLinkMode,
   onUpdateSticky,
   onDeleteSticky,
 }) => {
-  const [sketchIds, setSketchIds] = useState<Set<string>>(() => new Set());
   const [dragTilt, setDragTilt] = useState<{ id: string; deg: number } | null>(null);
   const dragRef = useRef<{
     id: string;
@@ -110,15 +127,6 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
       width: 8,
       height: 8,
     };
-  };
-
-  const toggleSketch = (id: string) => {
-    setSketchIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   };
 
   const handleDragStart = (sticky: StickyNote, e: React.PointerEvent<HTMLElement>) => {
@@ -329,7 +337,6 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
             );
           }
 
-          const sketchMode = sketchIds.has(sticky.id);
           const isLinking = linkingStickyId === sticky.id;
           const isTilting = dragTilt?.id === sticky.id;
           const tiltDeg = isTilting ? dragTilt.deg : 0;
@@ -429,29 +436,6 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
                     )}
                     <button
                       type="button"
-                      className={`card-icon-btn sticky-icon-btn ${sketchMode ? "card-icon-btn--active" : ""}`}
-                      title={sketchMode ? "Switch to typing mode" : "Switch to pencil mode"}
-                      onClick={() => toggleSketch(sticky.id)}
-                    >
-                      <PenTool size={12} />
-                    </button>
-                    {sticky.inkStrokes.length > 0 && (
-                      <button
-                        type="button"
-                        className="card-icon-btn sticky-icon-btn"
-                        title="Clear handwriting on sticky"
-                        onClick={() =>
-                          onUpdateSticky(sticky.id, {
-                            inkStrokes: [],
-                            updatedAt: new Date().toISOString(),
-                          })
-                        }
-                      >
-                        <Eraser size={12} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
                       className="card-icon-btn sticky-icon-btn"
                       title="Fold sticky into compact pinned tab"
                       onClick={() =>
@@ -476,31 +460,30 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
 
                 <MiniInkPad
                   strokes={sticky.inkStrokes}
+                  activeTool={activeTool}
+                  pencilMode={pencilMode}
                   inkColor={inkColor}
+                  strokeSize={strokeSize}
+                  eraserMode={eraserMode}
+                  eraserSize={eraserSize}
+                  barrelAction={barrelAction}
                   theme={theme}
+                  cameraRef={cameraRef}
                   zoomScale={renderZoom}
-                  pencilModeActive={sketchMode}
+                  typedText={sticky.typedText}
+                  onChangeTypedText={(text) =>
+                    onUpdateSticky(sticky.id, {
+                      typedText: text,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
                   onChangeStrokes={(nextStrokes: InkStroke[]) =>
                     onUpdateSticky(sticky.id, {
                       inkStrokes: nextStrokes,
                       updatedAt: new Date().toISOString(),
                     })
                   }
-                >
-                  <textarea
-                    className="sticky-textarea"
-                    placeholder={
-                      sticky.inkStrokes.length > 0 ? "" : "Write a note or write with pencil"
-                    }
-                    value={sticky.typedText}
-                    onChange={(e) =>
-                      onUpdateSticky(sticky.id, {
-                        typedText: e.target.value,
-                        updatedAt: new Date().toISOString(),
-                      })
-                    }
-                  />
-                </MiniInkPad>
+                />
 
                 <div
                   className="sticky-resize-handle"

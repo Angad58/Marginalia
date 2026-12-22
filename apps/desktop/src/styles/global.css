@@ -3330,3 +3330,188 @@ body,
   outline: none;
   touch-action: none;
 }
+
+/* Sticky Note Global Eraser Cursor */
+.callout-body--eraser {
+  cursor: cell;
+}
+
+/* Bottom-Left Floating Zoom Control */
+.zoom-corner-dock {
+  position: fixed;
+  left: 16px;
+  bottom: 18px;
+  z-index: 48;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.zoom-corner-btn {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 12px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.zoom-slider-popover--bottom-left {
+  top: auto;
+  right: auto;
+  bottom: calc(100% + 10px);
+  left: 0;
+}
+
+/* Global Frameless Text Boxes (Pen-to-Text / Keyboard Mode) */
+.annotation-overlay-layer--textboxes {
+  z-index: 29;
+}
+
+.canvas-textbox-card {
+  position: absolute;
+  pointer-events: none;
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 1px dashed transparent;
+  background: transparent;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.canvas-textbox-card--interactive {
+  pointer-events: auto;
+}
+
+.canvas-textbox-card--interactive:hover {
+  border-color: var(--chrome-border);
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.canvas-textbox-card--focused {
+  pointer-events: auto;
+  border-color: var(--accent);
+  background: var(--chrome-bg);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+.canvas-textbox-bar {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  pointer-events: auto;
+}
+
+.canvas-textbox-drag {
+  width: 22px;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  color: var(--chrome-muted);
+  cursor: grab;
+}
+
+.canvas-textbox-drag:active {
+  cursor: grabbing;
+}
+
+.canvas-textbox-input {
+  width: 100%;
+  min-height: 26px;
+  margin: 0;
+  padding: 2px 3px;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-ui);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* Portrait & Narrow Screen Top-Bar Responsiveness — prevents left/right corner bars collapsing into each other */
+@media (max-width: 1140px) {
+  .corner-bar {
+    gap: 3px;
+    padding: 4px 6px;
+  }
+
+  .corner-bar--left {
+    left: 12px;
+    gap: 6px;
+    padding: 4px 8px;
+  }
+
+  .corner-bar--right {
+    right: 12px;
+  }
+
+  .doc-title {
+    max-width: 132px;
+  }
+
+  .corner-bar--right .chrome-btn span:not(.badge-count) {
+    display: none;
+  }
+
+  .corner-bar--right .chrome-btn {
+    padding: 0 7px;
+  }
+}
+
+@media (max-width: 780px) {
+  .corner-bar--left {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .corner-bar--left .doc-switcher-anchor {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .corner-bar--left .doc-switcher-trigger {
+    max-width: 100%;
+  }
+
+  .doc-title {
+    max-width: 100%;
+  }
+
+  .corner-bar--right {
+    top: 56px;
+    left: 10px;
+    right: 10px;
+    justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .corner-bar--right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .corner-bar--right .chrome-btn span:not(.badge-count) {
+    display: inline;
+    font-size: 11px;
+  }
+
+  .zoom-corner-dock {
+    left: 10px;
+    bottom: 72px;
+  }
+}

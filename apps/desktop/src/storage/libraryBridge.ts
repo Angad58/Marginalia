@@ -5,6 +5,7 @@ import type {
   MarginCallout,
   PageFrame,
   StickyNote,
+  TextBoxNote,
   TextHighlight,
   ViewState,
 } from "@marginalia/shared";
@@ -16,6 +17,7 @@ export interface StoredDocumentBundle {
   highlights: TextHighlight[];
   callouts?: MarginCallout[];
   stickies?: StickyNote[];
+  textBoxes?: TextBoxNote[];
   viewState?: ViewState;
   pdfBytes?: Uint8Array;
   snapshotHtml?: string;

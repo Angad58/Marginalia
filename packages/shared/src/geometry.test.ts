@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   computeElasticArrowPath,
   computeReadingWidthCamera,
+  computeZoomAdjustedStrokeSize,
+  eraseStrokePartial,
   findPageAtWorldPoint,
   hitTestStroke,
   pageLocalToWorld,
@@ -149,5 +151,71 @@ describe("Elastic Arrow Geometry & Stroke Hit Testing", () => {
     // p2 starts at world y=1052, so stroke is at world y=1152
     expect(hitTestStroke(140, 1154, stroke, framesById, 8)).toBe(true);
     expect(hitTestStroke(140, 100, stroke, framesById, 8)).toBe(false);
+  });
+});
+
+describe("Partial Stroke Eraser & Zoom-Adjusted Stroke Sizing", () => {
+  const sampleLine = (x1: number, y1: number, x2: number, y2: number): InkPoint[] =>
+    Array.from({ length: 41 }, (_, i) => {
+      const t = i / 40;
+      return {
+        x: x1 + (x2 - x1) * t,
+        y: y1 + (y2 - y1) * t,
+        pressure: 0.55,
+        tiltX: 0,
+        tiltY: 0,
+        t: i * 5,
+      };
+    });
+
+  it("slices only the middle of a stroke into 2 clean continuous pieces while leaving untouched strokes identical", () => {
+    const stroke: InkStroke = {
+      id: "line-1",
+      space: "world",
+      tool: "fine-pen",
+      color: "#1F2328",
+      size: 2.4,
+      opacity: 0.9,
+      points: sampleLine(0, 50, 200, 50),
+      createdAt: "2026-12-20T00:00:00Z",
+    };
+
+    const miss = eraseStrokePartial(stroke, 100, 120, 10);
+    expect(miss.hit).toBe(false);
+    expect(miss.replacementStrokes[0]).toBe(stroke);
+
+    const cut = eraseStrokePartial(stroke, 100, 50, 20);
+    expect(cut.hit).toBe(true);
+    expect(cut.replacementStrokes).toHaveLength(2);
+    const leftPiece = cut.replacementStrokes[0]!;
+    const rightPiece = cut.replacementStrokes[1]!;
+    expect(leftPiece.points[leftPiece.points.length - 1]!.x).toBeLessThan(82);
+    expect(rightPiece.points[0]!.x).toBeGreaterThan(118);
+  });
+
+  it("partially erases a snapped straight line by densifying and slicing cleanly", () => {
+    const snapped: InkStroke = {
+      id: "snap-1",
+      space: "world",
+      tool: "pencil",
+      color: "#C9303E",
+      size: 3,
+      opacity: 0.7,
+      points: sampleLine(0, 100, 240, 100),
+      snappedShape: { kind: "line", x1: 0, y1: 100, x2: 240, y2: 100 },
+      createdAt: "2026-12-20T00:00:00Z",
+    };
+    const res = eraseStrokePartial(snapped, 120, 100, 18);
+    expect(res.hit).toBe(true);
+    expect(res.replacementStrokes).toHaveLength(2);
+    expect(res.replacementStrokes[0]!.snappedShape).toBeUndefined();
+  });
+
+  it("refines sticky stroke width cleanly relative to zoom clarity while honoring the 1.4px floor", () => {
+    expect(computeZoomAdjustedStrokeSize(3.0, 1.0)).toBe(3.0);
+    expect(computeZoomAdjustedStrokeSize(3.0, 2.0)).toBeLessThan(2.4);
+    expect(computeZoomAdjustedStrokeSize(3.0, 2.0)).toBeGreaterThan(1.8);
+    expect(computeZoomAdjustedStrokeSize(1.4, 3.0)).toBe(1.4);
+    expect(computeZoomAdjustedStrokeSize(6.0, 2.0)).toBeGreaterThan(computeZoomAdjustedStrokeSize(3.0, 2.0));
   });
 });

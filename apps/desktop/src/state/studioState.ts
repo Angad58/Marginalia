@@ -3,17 +3,20 @@ import type {
   PageFrame,
   StickyColor,
   StickyNote,
+  TextBoxNote,
   TextHighlight,
 } from "@marginalia/shared";
 import type { ThemeAppearance, ThemeFamilyId } from "../styles/themes";
 
 export type PencilMode = "thin" | "graphite";
+export type EraserMode = "stroke" | "partial";
 export type ActiveTool =
   | "select"
   | "pencil-tool"
   | "highlighter"
   | "arrow"
   | "sticky"
+  | "textbox"
   | "eraser"
   | "hand";
 export type DockEdge = "bottom" | "left" | "right";
@@ -106,6 +109,7 @@ export interface AnnotationSnapshot {
   strokes: InkStroke[];
   highlights: TextHighlight[];
   stickies: StickyNote[];
+  textBoxes: TextBoxNote[];
 }
 
 export interface HistoryState {
@@ -132,6 +136,7 @@ export function createEmptyHistory(
         ...s,
         anchors: s.anchors ?? [],
       })),
+      textBoxes: initial.textBoxes ?? [],
     },
     future: [],
   };

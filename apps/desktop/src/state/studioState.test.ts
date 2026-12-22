@@ -59,8 +59,8 @@ describe("Studio Undo/Redo & Layout Helpers", () => {
     const hl1 = mockHighlight("h1");
     const st1 = mockSticky("st1");
 
-    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [] });
-    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [st1] });
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [], textBoxes: [] });
+    h = pushHistory(h, { strokes: [s1], highlights: [hl1], stickies: [st1], textBoxes: [] });
     expect(h.present.stickies[0]?.anchors).toHaveLength(2);
 
     h = undoHistory(h);

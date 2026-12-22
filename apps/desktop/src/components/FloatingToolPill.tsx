@@ -6,9 +6,11 @@ import {
   GripVertical,
   Hand,
   Highlighter,
+  Keyboard,
   MousePointer2,
   Pencil,
   Redo2,
+  Scissors,
   SlidersHorizontal,
   StickyNote,
   Undo2,
@@ -20,6 +22,7 @@ import {
   STATIC_PEN_COLORS,
   type ActiveTool,
   type DockEdge,
+  type EraserMode,
   type PencilMode,
 } from "../state/studioState";
 import { ColorPickerPopover } from "./ColorPickerPopover";
@@ -29,6 +32,10 @@ interface FloatingToolPillProps {
   onSelectTool: (tool: ActiveTool) => void;
   pencilMode: PencilMode;
   onChangePencilMode: (mode: PencilMode) => void;
+  eraserMode: EraserMode;
+  onChangeEraserMode: (mode: EraserMode) => void;
+  eraserSize: number;
+  onChangeEraserSize: (size: number) => void;
   customColors: string[];
   onAddCustomColor: (hex: string) => void;
   strokeColor: string;
@@ -54,6 +61,10 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onSelectTool,
   pencilMode,
   onChangePencilMode,
+  eraserMode,
+  onChangeEraserMode,
+  eraserSize,
+  onChangeEraserSize,
   customColors,
   onAddCustomColor,
   strokeColor,
@@ -73,7 +84,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   dockEdge,
   onChangeDockEdge,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "color" | "settings">("none");
+  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "eraser" | "color" | "settings">("none");
   const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
   const dragPointerId = useRef<number | null>(null);
   const hoverOpenTimer = useRef<number | null>(null);
@@ -135,6 +146,37 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       longPressTimer.current = window.setTimeout(() => {
         longPressOpenedRef.current = true;
         setOpenMenu("pencil");
+      }, 150);
+    }
+  };
+
+  const handleEraserMouseEnter = () => {
+    clearHoverTimers();
+    hoverOpenTimer.current = window.setTimeout(() => {
+      setOpenMenu("eraser");
+    }, 40);
+  };
+
+  const handleEraserMouseLeave = () => {
+    clearHoverTimers();
+    hoverCloseTimer.current = window.setTimeout(() => {
+      setOpenMenu((curr) => (curr === "eraser" ? "none" : curr));
+    }, 180);
+  };
+
+  const handleEraserPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    longPressOpenedRef.current = false;
+    if (e.button === 2 || (e.pointerType === "pen" && (e.buttons & 2) !== 0)) {
+      e.preventDefault();
+      clearLongPress();
+      setOpenMenu((curr) => (curr === "eraser" ? "none" : "eraser"));
+      return;
+    }
+    if (e.pointerType === "pen" || e.pointerType === "touch") {
+      clearLongPress();
+      longPressTimer.current = window.setTimeout(() => {
+        longPressOpenedRef.current = true;
+        setOpenMenu("eraser");
       }, 150);
     }
   };
@@ -345,15 +387,118 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
         <StickyNote size={17} />
       </button>
 
+      {/* Global Text Box / Pen-to-Text (Keyboard icon) */}
       <button
         type="button"
-        className={`tool-btn ${activeTool === "eraser" ? "tool-btn--active" : ""}`}
-        title="Stroke & Highlight Eraser (E)"
-        aria-pressed={activeTool === "eraser"}
-        onClick={() => selectToolAndClose("eraser")}
+        className={`tool-btn ${activeTool === "textbox" ? "tool-btn--active" : ""}`}
+        title="Text Box & Pen-to-Text (T) — tap anywhere on the page or margin to write with handwriting-to-text or type"
+        aria-pressed={activeTool === "textbox"}
+        onClick={() => selectToolAndClose("textbox")}
       >
-        <Eraser size={17} />
+        <Keyboard size={17} />
       </button>
+
+      {/* Unified Global Eraser (Whole Stroke vs Partial Eraser — works on canvas AND sticky notes!) */}
+      <div
+        className="pencil-tool-anchor"
+        onMouseEnter={handleEraserMouseEnter}
+        onMouseLeave={handleEraserMouseLeave}
+      >
+        <button
+          type="button"
+          className={`tool-btn ${activeTool === "eraser" ? "tool-btn--active" : ""}`}
+          title={`${eraserMode === "stroke" ? "Stroke Eraser" : "Partial Eraser"} (E) — works on pages & sticky notes · Tap again, hover, right-click, or hold to switch mode`}
+          aria-pressed={activeTool === "eraser"}
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "eraser"}
+          onClick={() => {
+            if (longPressOpenedRef.current) {
+              longPressOpenedRef.current = false;
+              return;
+            }
+            if (activeTool === "eraser") {
+              setOpenMenu((curr) => (curr === "eraser" ? "none" : "eraser"));
+            } else {
+              onSelectTool("eraser");
+            }
+          }}
+          onPointerDown={handleEraserPointerDown}
+          onPointerUp={clearLongPress}
+          onPointerCancel={clearLongPress}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setOpenMenu((curr) => (curr === "eraser" ? "none" : "eraser"));
+          }}
+        >
+          <Eraser size={17} />
+          <span className="tool-mode-corner-dot" />
+        </button>
+
+        {openMenu === "eraser" && (
+          <div
+            className="ink-popover pencil-mode-popover"
+            role="menu"
+            aria-label="Eraser mode"
+            onMouseEnter={clearHoverTimers}
+            onMouseLeave={handleEraserMouseLeave}
+          >
+            <div className="popover-section-label">Eraser Mode</div>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={eraserMode === "stroke"}
+              className={`more-tool-item ${eraserMode === "stroke" ? "more-tool-item--active" : ""}`}
+              onClick={() => {
+                onChangeEraserMode("stroke");
+                onSelectTool("eraser");
+                setOpenMenu("none");
+              }}
+            >
+              <span className="more-tool-icon">
+                <Eraser size={16} />
+              </span>
+              <span className="more-tool-text">
+                <span className="more-tool-name">Whole Stroke</span>
+                <span className="more-tool-desc">Erases the entire continuous drawing (default)</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={eraserMode === "partial"}
+              className={`more-tool-item ${eraserMode === "partial" ? "more-tool-item--active" : ""}`}
+              onClick={() => {
+                onChangeEraserMode("partial");
+                onSelectTool("eraser");
+                setOpenMenu("none");
+              }}
+            >
+              <span className="more-tool-icon">
+                <Scissors size={16} />
+              </span>
+              <span className="more-tool-text">
+                <span className="more-tool-name">Partial Eraser</span>
+                <span className="more-tool-desc">Erases only touched parts like a real eraser</span>
+              </span>
+            </button>
+
+            <div className="popover-row" style={{ marginTop: 4, padding: "2px 4px 0" }}>
+              <span>Eraser Tip Size</span>
+              <strong>{Math.round(eraserSize)} px</strong>
+            </div>
+            <input
+              type="range"
+              min={8}
+              max={36}
+              step={2}
+              value={eraserSize}
+              className="popover-slider"
+              aria-label="Eraser tip size"
+              onChange={(e) => onChangeEraserSize(Number(e.target.value))}
+            />
+          </div>
+        )}
+      </div>
 
       <div className="tool-divider" />
 

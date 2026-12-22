@@ -336,3 +336,212 @@ export function hitTestStroke(
   }
   return false;
 }
+
+/**
+ * Computes a zoom-clarity-aware stroke width for sticky note handwriting so zooming in closely
+ * yields crisper finer lines while still tracking the global stroke width slider (minimum 1.4px).
+ */
+export function computeZoomAdjustedStrokeSize(baseSize: number, zoomScale = 1): number {
+  const safeBase = Math.max(1.4, baseSize);
+  const safeZoom = Math.max(1, zoomScale);
+  const adjusted = safeBase / Math.pow(safeZoom, 0.5);
+  return Math.max(1.4, Math.round(adjusted * 100) / 100);
+}
+
+function lerpPoint(a: InkPoint, b: InkPoint, t: number): InkPoint {
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    pressure: a.pressure + (b.pressure - a.pressure) * t,
+    tiltX: a.tiltX + (b.tiltX - a.tiltX) * t,
+    tiltY: a.tiltY + (b.tiltY - a.tiltY) * t,
+    t: a.t + (b.t - a.t) * t,
+  };
+}
+
+/**
+ * Computes the sub-intervals of t in [0, 1] along segment A->B that lie OUTSIDE the circle (C, r).
+ * Used for smooth, exact vector partial-stroke erasing with zero pixel artifacts.
+ */
+function segmentIntervalsOutsideCircle(
+  a: Point2D,
+  b: Point2D,
+  cx: number,
+  cy: number,
+  r: number,
+): Array<[number, number]> {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const fx = a.x - cx;
+  const fy = a.y - cy;
+  const qa = dx * dx + dy * dy;
+  const rSq = r * r;
+
+  if (qa < 1e-8) {
+    return fx * fx + fy * fy > rSq ? [[0, 1]] : [];
+  }
+
+  const qb = 2 * (fx * dx + fy * dy);
+  const qc = fx * fx + fy * fy - rSq;
+  const disc = qb * qb - 4 * qa * qc;
+
+  if (disc <= 0) {
+    // Segment line never enters circle
+    return [[0, 1]];
+  }
+
+  const sqrtDisc = Math.sqrt(disc);
+  const t1 = (-qb - sqrtDisc) / (2 * qa);
+  const t2 = (-qb + sqrtDisc) / (2 * qa);
+
+  // Inside interval is [t1, t2]
+  if (t2 <= 0 || t1 >= 1) {
+    return [[0, 1]];
+  }
+  if (t1 <= 0 && t2 >= 1) {
+    return [];
+  }
+
+  const out: Array<[number, number]> = [];
+  if (t1 > 0.001) out.push([0, Math.min(1, t1)]);
+  if (t2 < 0.999) out.push([Math.max(0, t2), 1]);
+  return out;
+}
+
+function densifySnappedShape(stroke: InkStroke, stepPx = 3): InkPoint[] {
+  const s = stroke.snappedShape;
+  if (!s) return stroke.points;
+  const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+  const steps = Math.max(2, Math.ceil(len / stepPx));
+  const out: InkPoint[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    out.push({
+      x: s.x1 + (s.x2 - s.x1) * t,
+      y: s.y1 + (s.y2 - s.y1) * t,
+      pressure: 0.55,
+      tiltX: 0,
+      tiltY: 0,
+      t: i * 4,
+    });
+  }
+  return out;
+}
+
+export interface PartialEraseResult {
+  hit: boolean;
+  replacementStrokes: InkStroke[];
+}
+
+/**
+ * Vector-exact Partial Eraser: slices ONLY the portions of `stroke` touched by the eraser
+ * circle `(cx, cy, radius)` and returns 0, 1, or multiple continuous remaining sub-strokes.
+ * Pass `framesById` when erasing in world coordinates; omit it when erasing inside a local
+ * Sticky Note canvas.
+ */
+export function eraseStrokePartial(
+  stroke: InkStroke,
+  cx: number,
+  cy: number,
+  radius: number,
+  framesById?: Map<string, PageFrame>,
+): PartialEraseResult {
+  let lx = cx;
+  let ly = cy;
+  if (framesById && stroke.space === "page" && stroke.pageId) {
+    const frame = framesById.get(stroke.pageId);
+    if (!frame) return { hit: false, replacementStrokes: [stroke] };
+    lx -= frame.x;
+    ly -= frame.y;
+  }
+
+  const r = Math.max(2, radius + stroke.size * 0.45);
+  const pCenter = { x: lx, y: ly };
+
+  // Quick hit check first — untouched strokes return the exact same object reference (keeps WeakMap Path2D cache!)
+  let anyHit = false;
+  if (stroke.snappedShape) {
+    const s = stroke.snappedShape;
+    anyHit = pointToSegmentDistance(pCenter, { x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }) <= r;
+  } else {
+    const pts = stroke.points;
+    if (pts.length === 1) {
+      anyHit = dist(pCenter, pts[0]!) <= r;
+    } else {
+      for (let i = 1; i < pts.length; i++) {
+        if (pointToSegmentDistance(pCenter, pts[i - 1]!, pts[i]!) <= r) {
+          anyHit = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!anyHit) {
+    return { hit: false, replacementStrokes: [stroke] };
+  }
+
+  const sourcePts = stroke.snappedShape ? densifySnappedShape(stroke) : stroke.points;
+  if (sourcePts.length < 2) {
+    return { hit: true, replacementStrokes: [] };
+  }
+
+  const chains: InkPoint[][] = [];
+  let current: InkPoint[] = [];
+
+  const flushChain = () => {
+    if (current.length >= 2) {
+      let arc = 0;
+      for (let k = 1; k < current.length; k++) {
+        arc += dist(current[k - 1]!, current[k]!);
+      }
+      if (arc >= 2.0) {
+        chains.push(current);
+      }
+    }
+    current = [];
+  };
+
+  for (let i = 1; i < sourcePts.length; i++) {
+    const a = sourcePts[i - 1]!;
+    const b = sourcePts[i]!;
+    const outside = segmentIntervalsOutsideCircle(a, b, lx, ly, r);
+
+    if (outside.length === 0) {
+      flushChain();
+      continue;
+    }
+
+    for (let j = 0; j < outside.length; j++) {
+      const [tStart, tEnd] = outside[j]!;
+      const pStart = tStart <= 0.001 ? a : lerpPoint(a, b, tStart);
+      const pEnd = tEnd >= 0.999 ? b : lerpPoint(a, b, tEnd);
+
+      // If this outside interval doesn't connect continuously to the start of segment (tStart > 0), break chain
+      if (tStart > 0.001) {
+        flushChain();
+      }
+      if (current.length === 0) {
+        current.push(pStart);
+      }
+      const last = current[current.length - 1]!;
+      if (dist(last, pEnd) >= 0.25) {
+        current.push(pEnd);
+      }
+      if (tEnd < 0.999) {
+        flushChain();
+      }
+    }
+  }
+  flushChain();
+
+  const nonce = Math.random().toString(36).slice(2, 6);
+  const replacementStrokes: InkStroke[] = chains.map((pts, idx) => ({
+    ...stroke,
+    id: `${stroke.id.split("-pe-")[0]}-pe-${idx}-${nonce}`,
+    snappedShape: undefined,
+    points: pts,
+  }));
+
+  return { hit: true, replacementStrokes };
+}

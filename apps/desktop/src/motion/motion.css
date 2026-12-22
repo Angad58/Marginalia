@@ -179,9 +179,13 @@
 }
 
 .export-popover,
-.zoom-slider-popover,
 .theme-menu {
   transform-origin: top right;
+  animation: mgMenuOrigin var(--mg-dur-fast) var(--mg-ease-out);
+}
+
+.zoom-slider-popover {
+  transform-origin: bottom left;
   animation: mgMenuOrigin var(--mg-dur-fast) var(--mg-ease-out);
 }
 

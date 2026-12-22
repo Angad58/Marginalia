@@ -128,6 +128,21 @@ export const StickyNoteSchema = z.object({
 });
 export type StickyNote = z.infer<typeof StickyNoteSchema>;
 
+export const TextBoxNoteSchema = z.object({
+  id: z.string().min(1),
+  space: CoordinateSpaceSchema,
+  pageId: z.string().optional(),
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive().default(220),
+  text: z.string().default(""),
+  color: z.string().default("#1F2328"),
+  fontSize: z.number().positive().default(15),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TextBoxNote = z.infer<typeof TextBoxNoteSchema>;
+
 export const StandaloneArrowSchema = z.object({
   id: z.string().min(1),
   start: z.object({ x: z.number(), y: z.number() }),
