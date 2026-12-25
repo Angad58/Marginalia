@@ -40,6 +40,8 @@
   --snap-halo: rgba(214, 146, 44, 0.85);
   --pen-badge-bg: rgba(45, 114, 86, 0.12);
   --pen-badge-text: #236349;
+  --scrollbar-thumb: rgba(78, 66, 48, 0.24);
+  --scrollbar-thumb-hover: rgba(78, 66, 48, 0.44);
 }
 
 [data-theme-family="studio-paper"][data-theme="dark"],
@@ -72,6 +74,8 @@
   --snap-halo: rgba(242, 184, 75, 0.9);
   --pen-badge-bg: rgba(78, 186, 138, 0.16);
   --pen-badge-text: #72d9a8;
+  --scrollbar-thumb: rgba(236, 231, 221, 0.2);
+  --scrollbar-thumb-hover: rgba(236, 231, 221, 0.38);
 }
 
 /* =========================================================================
@@ -104,6 +108,8 @@
   --snap-halo: rgba(217, 158, 115, 0.95);
   --pen-badge-bg: rgba(64, 84, 22, 0.14);
   --pen-badge-text: #405416;
+  --scrollbar-thumb: rgba(108, 43, 17, 0.24);
+  --scrollbar-thumb-hover: rgba(108, 43, 17, 0.44);
 }
 
 [data-theme-family="olive-chestnut"][data-theme="dark"] {
@@ -133,6 +139,8 @@
   --snap-halo: rgba(217, 158, 115, 0.92);
   --pen-badge-bg: rgba(217, 158, 115, 0.18);
   --pen-badge-text: #d99e73;
+  --scrollbar-thumb: rgba(217, 158, 115, 0.26);
+  --scrollbar-thumb-hover: rgba(217, 158, 115, 0.48);
 }
 
 /* =========================================================================
@@ -165,6 +173,8 @@
   --snap-halo: rgba(250, 148, 66, 0.95);
   --pen-badge-bg: rgba(0, 138, 161, 0.14);
   --pen-badge-text: #007488;
+  --scrollbar-thumb: rgba(0, 138, 161, 0.26);
+  --scrollbar-thumb-hover: rgba(0, 138, 161, 0.46);
 }
 
 [data-theme-family="harbor-persimmon"][data-theme="dark"] {
@@ -194,6 +204,8 @@
   --snap-halo: rgba(250, 148, 66, 0.95);
   --pen-badge-bg: rgba(0, 138, 161, 0.24);
   --pen-badge-text: #5fd0e2;
+  --scrollbar-thumb: rgba(138, 180, 194, 0.26);
+  --scrollbar-thumb-hover: rgba(138, 180, 194, 0.48);
 }
 
 /* =========================================================================
@@ -226,6 +238,8 @@
   --snap-halo: rgba(186, 166, 0, 0.95);
   --pen-badge-bg: rgba(65, 119, 119, 0.14);
   --pen-badge-text: #356464;
+  --scrollbar-thumb: rgba(65, 119, 119, 0.26);
+  --scrollbar-thumb-hover: rgba(65, 119, 119, 0.46);
 }
 
 [data-theme-family="walnut-verdigris"][data-theme="dark"] {
@@ -255,6 +269,8 @@
   --snap-halo: rgba(207, 192, 52, 0.95);
   --pen-badge-bg: rgba(65, 119, 119, 0.24);
   --pen-badge-text: #7ec0c0;
+  --scrollbar-thumb: rgba(153, 177, 173, 0.26);
+  --scrollbar-thumb-hover: rgba(153, 177, 173, 0.48);
 }
 
 /* =========================================================================
@@ -287,6 +303,8 @@
   --snap-halo: rgba(214, 178, 44, 0.92);
   --pen-badge-bg: rgba(181, 209, 204, 0.35);
   --pen-badge-text: #2f5752;
+  --scrollbar-thumb: rgba(88, 108, 105, 0.26);
+  --scrollbar-thumb-hover: rgba(88, 108, 105, 0.46);
 }
 
 [data-theme-family="vellum-crimson"][data-theme="dark"] {
@@ -316,4 +334,6 @@
   --snap-halo: rgba(255, 245, 158, 0.92);
   --pen-badge-bg: rgba(181, 209, 204, 0.16);
   --pen-badge-text: #b5d1cc;
+  --scrollbar-thumb: rgba(181, 209, 204, 0.24);
+  --scrollbar-thumb-hover: rgba(181, 209, 204, 0.44);
 }
