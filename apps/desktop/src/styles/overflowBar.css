@@ -1,0 +1,265 @@
+/* Single-row TopChromeOverflowBar & overflow popover
+ * Strictly uses existing tokens.css variables:
+ *   --chrome-bg-solid, --chrome-border, --chrome-shadow,
+ *   --chrome-text, --chrome-hover, --accent, --accent-soft
+ */
+
+.mg-overflow-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 12px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  color: var(--chrome-text);
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.mg-overflow-leading,
+.mg-overflow-trailing {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.mg-overflow-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.mg-overflow-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.mg-overflow-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--chrome-text);
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease,
+    transform 0.1s ease;
+}
+
+.mg-overflow-btn:hover:not(:disabled) {
+  background: var(--chrome-hover);
+}
+
+.mg-overflow-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.mg-overflow-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.mg-overflow-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.mg-overflow-btn--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--chrome-border);
+}
+
+.mg-overflow-btn--active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-overflow-btn--danger {
+  color: var(--accent);
+}
+
+.mg-overflow-btn--danger:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-overflow-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mg-overflow-btn-label {
+  white-space: nowrap;
+}
+
+.mg-overflow-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Overflow trigger & anchored popover */
+.mg-overflow-trigger-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.mg-overflow-trigger {
+  position: relative;
+  padding: 0 7px;
+}
+
+.mg-overflow-trigger-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.mg-overflow-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 210px;
+  max-width: min(300px, calc(100vw - 24px));
+  max-height: min(68vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  color: var(--chrome-text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mg-overflow-menu-item {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--chrome-text);
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.mg-overflow-menu-item:hover:not(:disabled) {
+  background: var(--chrome-hover);
+}
+
+.mg-overflow-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.mg-overflow-menu-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.mg-overflow-menu-item--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-overflow-menu-item--active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-overflow-menu-item--danger {
+  color: var(--accent);
+}
+
+.mg-overflow-menu-item--danger:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-overflow-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.mg-overflow-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mg-overflow-menu-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.mg-overflow-menu-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}
