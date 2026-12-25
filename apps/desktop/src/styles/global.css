@@ -27,7 +27,7 @@ body,
   background-color: var(--desk-bg);
 }
 
-/* Quiet Corner Chrome — single collision-proof flex row keeps 95%+ of screen pure reading & margins */
+/* Quiet Corner Chrome — single non-wrapping top row; overflowing right actions fold cleanly into `…` */
 .top-chrome-row {
   position: fixed;
   top: 14px;
@@ -37,8 +37,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  flex-wrap: nowrap;
+  gap: 8px 10px;
   pointer-events: none;
 }
 
@@ -68,7 +68,112 @@ body,
 
 .corner-bar--right {
   margin-left: auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* Bookmark Popover Styles */
+.bookmark-popover {
+  width: 288px;
+}
+
+.bookmark-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-bottom: 1px solid var(--chrome-border);
+}
+
+.bookmark-input,
+.bookmark-textarea {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--chrome-border);
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  padding: 6px 8px;
+  outline: none;
+  resize: none;
+}
+
+.bookmark-input:focus,
+.bookmark-textarea:focus {
+  border-color: var(--accent);
+}
+
+.bookmark-save-btn {
+  appearance: none;
+  border: none;
+  border-radius: 8px;
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--accent);
+  color: #fffdf8;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bookmark-save-btn:hover {
+  opacity: 0.92;
+}
+
+.bookmark-list {
+  max-height: 220px;
+}
+
+.bookmark-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.bookmark-row:hover {
+  background: var(--chrome-hover);
+}
+
+.bookmark-jump-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--chrome-text);
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 4px;
+  font-family: var(--font-ui);
+}
+
+.bookmark-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bookmark-row-meta {
+  font-size: 11px;
+  color: var(--chrome-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-mark {

@@ -1,5 +1,6 @@
 import type {
   BlockClipPayload,
+  BookmarkEntry,
   ClipPayload,
   DocumentMeta,
   InkStroke,
@@ -20,6 +21,7 @@ export interface StoredDocumentBundle {
   callouts?: MarginCallout[];
   stickies?: StickyNote[];
   textBoxes?: TextBoxNote[];
+  bookmarks?: BookmarkEntry[];
   viewState?: ViewState;
   pdfBytes?: Uint8Array;
   snapshotHtml?: string;
@@ -118,6 +120,7 @@ export async function saveDocumentBundle(bundle: StoredDocumentBundle): Promise<
       calloutsJson: JSON.stringify(bundle.callouts ?? [], null, 2),
       stickiesJson: JSON.stringify(bundle.stickies ?? [], null, 2),
       textBoxesJson: JSON.stringify(bundle.textBoxes ?? [], null, 2),
+      bookmarksJson: JSON.stringify(bundle.bookmarks ?? [], null, 2),
       viewStateJson: bundle.viewState ? JSON.stringify(bundle.viewState, null, 2) : null,
       deviceId,
       pdfBytes: bundle.pdfBytes ? Array.from(bundle.pdfBytes) : null,
@@ -151,6 +154,7 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         calloutsJson?: string | null;
         stickiesJson?: string | null;
         textBoxesJson?: string | null;
+        bookmarksJson?: string | null;
         viewStateJson?: string | null;
         pdfBytes?: number[] | null;
         snapshotHtml?: string | null;
@@ -165,6 +169,7 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         callouts: raw.calloutsJson ? (JSON.parse(raw.calloutsJson) as MarginCallout[]) : [],
         stickies: raw.stickiesJson ? (JSON.parse(raw.stickiesJson) as StickyNote[]) : [],
         textBoxes: raw.textBoxesJson ? (JSON.parse(raw.textBoxesJson) as TextBoxNote[]) : [],
+        bookmarks: raw.bookmarksJson ? (JSON.parse(raw.bookmarksJson) as BookmarkEntry[]) : [],
         viewState: raw.viewStateJson ? (JSON.parse(raw.viewStateJson) as ViewState) : undefined,
         pdfBytes: raw.pdfBytes ? new Uint8Array(raw.pdfBytes) : undefined,
         snapshotHtml: raw.snapshotHtml ?? undefined,

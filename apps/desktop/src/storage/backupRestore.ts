@@ -1,4 +1,5 @@
 import type {
+  BookmarkEntry,
   DocumentMeta,
   InkStroke,
   MarginCallout,
@@ -38,6 +39,7 @@ export interface SerializedDocumentBundle {
   callouts: MarginCallout[];
   stickies: StickyNote[];
   textBoxes?: TextBoxNote[];
+  bookmarks?: BookmarkEntry[];
   viewState?: ViewState;
   pdfBase64?: string;
   snapshotHtml?: string;
@@ -93,6 +95,7 @@ export function serializeBundleForBackup(bundle: StoredDocumentBundle): Serializ
     callouts: bundle.callouts ?? [],
     stickies: bundle.stickies ?? [],
     textBoxes: bundle.textBoxes ?? [],
+    bookmarks: bundle.bookmarks ?? [],
     viewState: bundle.viewState,
     pdfBase64:
       bundle.pdfBytes && bundle.pdfBytes.byteLength > 0
@@ -117,6 +120,7 @@ export function deserializeBundleFromBackup(
     callouts: Array.isArray(serialized.callouts) ? serialized.callouts : [],
     stickies: Array.isArray(serialized.stickies) ? serialized.stickies : [],
     textBoxes: Array.isArray(serialized.textBoxes) ? serialized.textBoxes : [],
+    bookmarks: Array.isArray(serialized.bookmarks) ? serialized.bookmarks : [],
     viewState: serialized.viewState,
     pdfBytes:
       typeof serialized.pdfBase64 === "string" && serialized.pdfBase64.length > 0

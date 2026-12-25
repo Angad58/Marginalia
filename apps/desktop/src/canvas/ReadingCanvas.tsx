@@ -50,13 +50,22 @@ import {
 import {
   extractDomWordSpans,
   hitTestHighlight,
+  matchCircledText,
   matchLineAwareHighlight,
   matchPenUnderlineText,
   type TextMatchResult,
   type TextWordSpan,
 } from "../ink/UnderlineTextMatcher";
 import { computeVelocityTilt, ScrollSettleGate } from "../motion/motionEngine";
-import type { ActiveTool, BoardMode, EraserMode, PencilMode, ThemeMode } from "../state/studioState";
+import {
+  DEFAULT_HIGHLIGHTER_SIZE,
+  type ActiveTool,
+  type BoardMode,
+  type EraserMode,
+  type PencilMode,
+  type ThemeMode,
+} from "../state/studioState";
+import { filterPanDelta, filterWheelDelta } from "./panLock";
 
 interface ReadingCanvasProps {
   docSource: "demo" | "pdf" | "web";
@@ -78,7 +87,12 @@ interface ReadingCanvasProps {
   onEraseItems: (erasedStrokeIds: Set<string>, erasedHighlightIds: Set<string>) => void;
   onReplaceAnnotations: (strokes: InkStroke[], highlights: TextHighlight[]) => void;
   onCreateStickyForHighlight: (highlight: TextHighlight) => void;
-  onCreateStickyForPoint: (pageId: string, anchorRect: Rect) => void;
+  onCreateStickyForPoint: (
+    pageId: string,
+    anchorRect: Rect,
+    strokeId?: string,
+    shapeKind?: "underline" | "circle" | "highlight" | "point",
+  ) => void;
   onCreateStickyAtWorld: (worldX: number, worldY: number) => void;
   onCreateTextBoxAtWorld: (worldX: number, worldY: number) => void;
   onUpdateTextBox: (id: string, patch: Partial<TextBoxNote>) => void;
@@ -103,10 +117,13 @@ interface ReadingCanvasProps {
   strokeColor: string;
   noteInkColor: string;
   strokeSize: number;
+  highlighterSize?: number;
   freehandHighlighter: boolean;
   freehandPen: boolean;
   barrelAction: "erase" | "pan";
   pencilOnly: boolean;
+  verticalPanLock?: boolean;
+  tintPdfs?: boolean;
   dismissNoteSignal: number;
   theme: ThemeMode;
   boardMode: BoardMode;
@@ -189,10 +206,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   strokeColor,
   noteInkColor,
   strokeSize,
+  highlighterSize = DEFAULT_HIGHLIGHTER_SIZE,
   freehandHighlighter,
   freehandPen,
   barrelAction,
   pencilOnly,
+  verticalPanLock = false,
+  tintPdfs = false,
   dismissNoteSignal,
   theme,
   boardMode,
@@ -238,6 +258,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   const wetRafRef = useRef<number | null>(null);
   const partialEraseRafRef = useRef<number | null>(null);
 
+  const verticalPanLockRef = useRef(verticalPanLock);
+  verticalPanLockRef.current = verticalPanLock;
   const framesRef = useRef(frames);
   framesRef.current = frames;
   const strokesRef = useRef(strokes);
@@ -948,9 +970,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         );
         applyLiveCamera(next, "gesture");
       } else {
-        const dx = e.shiftKey ? -e.deltaY : -e.deltaX;
-        const dy = e.shiftKey ? 0 : -e.deltaY;
-        applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
+        const filtered = filterWheelDelta(e.deltaX, e.deltaY, e.shiftKey, verticalPanLockRef.current);
+        applyLiveCamera({ ...cam, x: cam.x + filtered.dx, y: cam.y + filtered.dy }, "gesture");
       }
     };
 
@@ -1571,7 +1592,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
 
     // 6. START INK / HIGHLIGHT / ARROW STROKE
     el.setPointerCapture(e.pointerId);
-    const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 16);
+    const hitPage = findPageAtWorldPoint(world.x, world.y, framesRef.current, 24);
 
     const isArrowMode = activeTool === "arrow";
     const inkTool: InkToolKind =
@@ -1590,7 +1611,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       pageId: hitPage?.id,
       tool: inkTool,
       color: strokeColor,
-      size: strokeSize,
+      size: inkTool === "highlighter" ? highlighterSize : strokeSize,
       opacity:
         inkTool === "highlighter"
           ? 0.36
@@ -1678,10 +1699,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     }
 
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
-      const dx = sx - panDragRef.current.lastX;
-      const dy = sy - panDragRef.current.lastY;
+      const rawDx = sx - panDragRef.current.lastX;
+      const rawDy = sy - panDragRef.current.lastY;
       panDragRef.current.lastX = sx;
       panDragRef.current.lastY = sy;
+      const { dx, dy } = filterPanDelta(rawDx, rawDy, verticalPanLockRef.current);
       const cam = cameraRef.current;
       applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
       return;
@@ -2203,7 +2225,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           }
         }
 
-        // Match underlines against page text, increase transparency & shift slightly beneath descenders
+        // Match underlines, circled text, and deliberate pen marks against page text so every mark is indexed!
         if (
           !active.isArrowMode &&
           finalStroke.space === "page" &&
@@ -2212,9 +2234,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         ) {
           const matchedPageId = finalStroke.pageId;
           const words = getWordSpansForPage(matchedPageId);
-          const match = matchPenUnderlineText(finalStroke, words);
-          if (match) {
-            const lineBottom = Math.max(...match.rects.map((r) => r.y + r.height));
+          const underlineMatch = matchPenUnderlineText(finalStroke, words);
+          if (underlineMatch) {
+            const lineBottom = Math.max(...underlineMatch.rects.map((r) => r.y + r.height));
             const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
 
             let avgY = 0;
@@ -2230,7 +2252,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             const matchedFrame = framesByIdRef.current.get(matchedPageId);
             const textAnchor =
               matchedFrame?.contentKind === "block-ir"
-                ? buildTextRangeAnchor(matchedPageId, match, UNDERLINE_CLEARANCE_PX)
+                ? buildTextRangeAnchor(matchedPageId, underlineMatch, UNDERLINE_CLEARANCE_PX)
                 : undefined;
 
             finalStroke = {
@@ -2254,16 +2276,90 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             capturedHighlight = {
               id: makeId("hl"),
               pageId: matchedPageId,
-              rects: match.rects,
-              exactText: match.exactText,
-              contextBefore: match.contextBefore,
-              contextAfter: match.contextAfter,
+              rects: underlineMatch.rects,
+              exactText: underlineMatch.exactText,
+              contextBefore: underlineMatch.contextBefore,
+              contextAfter: underlineMatch.contextAfter,
               source: "pen-underline",
               linkedStrokeIds: [finalStroke.id],
               color: finalStroke.color,
               anchor: textAnchor,
               createdAt: new Date().toISOString(),
             };
+          } else {
+            const circleMatch = matchCircledText(finalStroke, words);
+            if (circleMatch) {
+              const matchedFrame = framesByIdRef.current.get(matchedPageId);
+              const textAnchor =
+                matchedFrame?.contentKind === "block-ir"
+                  ? buildTextRangeAnchor(matchedPageId, circleMatch, 0)
+                  : undefined;
+              if (textAnchor && !finalStroke.anchor) {
+                finalStroke = { ...finalStroke, anchor: textAnchor };
+              }
+              capturedHighlight = {
+                id: makeId("hl"),
+                pageId: matchedPageId,
+                rects: circleMatch.rects,
+                exactText: circleMatch.exactText,
+                contextBefore: circleMatch.contextBefore,
+                contextAfter: circleMatch.contextAfter,
+                source: "pen-circle",
+                linkedStrokeIds: [finalStroke.id],
+                color: finalStroke.color,
+                anchor: textAnchor,
+                createdAt: new Date().toISOString(),
+              };
+            } else {
+              // Ensure deliberate pen marks / held underlines that didn't hit a word box are still indexed in Marks!
+              const xs = finalStroke.snappedShape
+                ? [finalStroke.snappedShape.x1, finalStroke.snappedShape.x2]
+                : finalStroke.points.map((p) => p.x);
+              const ys = finalStroke.snappedShape
+                ? [finalStroke.snappedShape.y1, finalStroke.snappedShape.y2]
+                : finalStroke.points.map((p) => p.y);
+              const minX = Math.min(...xs);
+              const maxX = Math.max(...xs);
+              const minY = Math.min(...ys);
+              const maxY = Math.max(...ys);
+              const spanW = maxX - minX;
+              const spanH = maxY - minY;
+              if (Math.max(spanW, spanH) >= 24) {
+                const matchedFrame = framesByIdRef.current.get(matchedPageId);
+                const blkAnchor =
+                  matchedFrame?.contentKind === "block-ir"
+                    ? buildBlockAnchorForLocalPoint(
+                        matchedPageId,
+                        (minX + maxX) / 2,
+                        (minY + maxY) / 2,
+                      )
+                    : undefined;
+                if (blkAnchor && !finalStroke.anchor) {
+                  finalStroke = { ...finalStroke, anchor: blkAnchor };
+                }
+                const isHeldLine = Boolean(finalStroke.snappedShape);
+                capturedHighlight = {
+                  id: makeId("hl"),
+                  pageId: matchedPageId,
+                  rects: [
+                    {
+                      x: minX,
+                      y: Math.max(0, minY - 4),
+                      width: Math.max(20, spanW),
+                      height: Math.max(14, spanH + 8),
+                    },
+                  ],
+                  exactText: isHeldLine ? "Underlined passage" : "Marked area",
+                  contextBefore: "",
+                  contextAfter: "",
+                  source: isHeldLine ? "pen-underline" : "pen-mark",
+                  linkedStrokeIds: [finalStroke.id],
+                  color: finalStroke.color,
+                  anchor: blkAnchor,
+                  createdAt: new Date().toISOString(),
+                };
+              }
+            }
           }
         }
 
@@ -2618,9 +2714,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           "gesture",
         );
       } else {
-        const dx = shiftKey ? -deltaY : -deltaX;
-        const dy = shiftKey ? 0 : -deltaY;
-        applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
+        const filtered = filterWheelDelta(deltaX, deltaY, shiftKey, verticalPanLockRef.current);
+        applyLiveCamera({ ...cam, x: cam.x + filtered.dx, y: cam.y + filtered.dy }, "gesture");
       }
     },
     [applyLiveCamera],
@@ -2640,10 +2735,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         const r = el.getBoundingClientRect();
         const sx = ev.clientX - r.left;
         const sy = ev.clientY - r.top;
-        const dx = sx - lastX;
-        const dy = sy - lastY;
+        const rawDx = sx - lastX;
+        const rawDy = sy - lastY;
         lastX = sx;
         lastY = sy;
+        const { dx, dy } = filterPanDelta(rawDx, rawDy, verticalPanLockRef.current);
         const cam = cameraRef.current;
         applyLiveCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, "gesture");
       };
@@ -2706,7 +2802,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
                 if (node) pageElRefs.current.set(frame.id, node);
                 else pageElRefs.current.delete(frame.id);
               }}
-              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isTilting ? "paper-frame--tilting" : ""} ${isSelectMode ? "paper-frame--selectable" : ""}`}
+              className={`paper-frame ${boardMode === "freeform" ? "paper-frame--freeform" : ""} ${isTilting ? "paper-frame--tilting" : ""} ${isSelectMode ? "paper-frame--selectable" : ""} ${docSource === "pdf" && tintPdfs ? "paper-frame--pdf-tinted" : ""}`}
               style={{
                 left: frame.x,
                 top: frame.y,
@@ -2888,6 +2984,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         <StickyNoteLayer
           stickies={stickies}
           highlights={highlights}
+          strokes={strokes}
           frames={frames}
           cameraRef={cameraRef}
           renderZoom={pdfRenderZoom}
@@ -2987,7 +3084,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             if (recentNoteTarget.highlight) {
               onCreateStickyForHighlight(recentNoteTarget.highlight);
             } else {
-              onCreateStickyForPoint(recentNoteTarget.pageId, recentNoteTarget.anchorRect);
+              onCreateStickyForPoint(
+                recentNoteTarget.pageId,
+                recentNoteTarget.anchorRect,
+                recentNoteTarget.stroke?.id,
+                recentNoteTarget.stroke ? "circle" : "point",
+              );
             }
             setRecentNoteTarget(null);
           }}

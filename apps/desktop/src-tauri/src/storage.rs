@@ -35,6 +35,7 @@ pub struct LoadedBundle {
     pub callouts_json: Option<String>,
     pub stickies_json: Option<String>,
     pub text_boxes_json: Option<String>,
+    pub bookmarks_json: Option<String>,
     pub view_state_json: Option<String>,
     pub pdf_bytes: Option<Vec<u8>>,
     pub snapshot_html: Option<String>,
@@ -98,6 +99,7 @@ pub fn save_bundle(
     callouts_json: &str,
     stickies_json: &str,
     text_boxes_json: Option<&str>,
+    bookmarks_json: Option<&str>,
     view_state_json: Option<&str>,
     device_id: &str,
     pdf_bytes: Option<&[u8]>,
@@ -117,6 +119,9 @@ pub fn save_bundle(
     write_atomic(&ann_dir.join("stickies.json"), stickies_json.as_bytes())?;
     if let Some(tb) = text_boxes_json {
         write_atomic(&ann_dir.join("text_boxes.json"), tb.as_bytes())?;
+    }
+    if let Some(bm) = bookmarks_json {
+        write_atomic(&ann_dir.join("bookmarks.json"), bm.as_bytes())?;
     }
 
     if let Some(vs) = view_state_json {
@@ -167,6 +172,7 @@ pub fn load_bundle(
     let callouts_json = fs::read_to_string(ann_dir.join("callouts.json")).ok();
     let stickies_json = fs::read_to_string(ann_dir.join("stickies.json")).ok();
     let text_boxes_json = fs::read_to_string(ann_dir.join("text_boxes.json")).ok();
+    let bookmarks_json = fs::read_to_string(ann_dir.join("bookmarks.json")).ok();
 
     let safe_device = device_id
         .chars()
@@ -186,6 +192,7 @@ pub fn load_bundle(
         callouts_json,
         stickies_json,
         text_boxes_json,
+        bookmarks_json,
         view_state_json,
         pdf_bytes,
         snapshot_html,
@@ -239,6 +246,7 @@ mod tests {
             r#"[{"id":"c1"}]"#,
             r#"[{"id":"st1"}]"#,
             Some(r#"[{"id":"tb1","text":"Margin note"}]"#),
+            Some(r#"[{"id":"bm1","pageId":"p1","pageIndex":0,"label":"Key figure","kind":"manual"}]"#),
             Some(r#"{"deviceId":"pc","scale":1.2}"#),
             "pc",
             Some(b"%PDF-1.7 test"),
@@ -252,6 +260,7 @@ mod tests {
         assert!(loaded_pc.callouts_json.unwrap().contains("c1"));
         assert!(loaded_pc.stickies_json.unwrap().contains("st1"));
         assert!(loaded_pc.text_boxes_json.unwrap().contains("tb1"));
+        assert!(loaded_pc.bookmarks_json.unwrap().contains("bm1"));
         assert_eq!(loaded_pc.pdf_bytes.unwrap(), b"%PDF-1.7 test");
         assert!(loaded_pc.snapshot_html.unwrap().contains("Clipped"));
         assert!(loaded_pc.block_doc_json.unwrap().contains("irVersion"));
@@ -273,6 +282,7 @@ mod tests {
             r#"[]"#,
             None,
             None,
+            None,
             "pc",
             None,
             None,
@@ -282,6 +292,7 @@ mod tests {
 
         let loaded_legacy = load_bundle(&tmp, "doc-legacy", "pc").expect("load legacy should succeed");
         assert!(loaded_legacy.text_boxes_json.is_none());
+        assert!(loaded_legacy.bookmarks_json.is_none());
         assert!(loaded_legacy.block_doc_json.is_none());
 
         let metas = list_document_metas(&tmp).expect("list should succeed");
@@ -316,6 +327,7 @@ mod tests {
                             r#"[]"#,
                             r#"[]"#,
                             r#"[]"#,
+                            Some(r#"[]"#),
                             Some(r#"[]"#),
                             Some(r#"{"scale":1.0}"#),
                             "pc",

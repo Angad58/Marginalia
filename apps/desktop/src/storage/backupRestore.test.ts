@@ -96,6 +96,34 @@ describe("100% Full Backup & Import Restore", () => {
           updatedAt: "2026-12-20T00:00:00.000Z",
         },
       ],
+      bookmarks: [
+        {
+          id: "bm-auto",
+          kind: "auto",
+          pageIndex: 1,
+          pageId: "pdf-100-p2",
+          cameraX: -140,
+          cameraY: -320,
+          scale: 1.35,
+          label: "Last read",
+          note: "",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-20T00:00:00.000Z",
+        },
+        {
+          id: "bm-1",
+          kind: "manual",
+          pageIndex: 0,
+          pageId: "pdf-100-p1",
+          cameraX: 0,
+          cameraY: -40,
+          scale: 1.1,
+          label: "Key Thesis",
+          note: "Re-read before writing seminar memo",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
       viewState: {
         deviceId: "dev-laptop-1",
         cameraX: -140,
@@ -155,6 +183,7 @@ describe("100% Full Backup & Import Restore", () => {
     expect(restoredPdf.strokes).toEqual(pdfBundle.strokes);
     expect(restoredPdf.highlights).toEqual(pdfBundle.highlights);
     expect(restoredPdf.stickies).toEqual(pdfBundle.stickies);
+    expect(restoredPdf.bookmarks).toEqual(pdfBundle.bookmarks);
     expect(restoredPdf.viewState).toEqual(pdfBundle.viewState);
     expect(restoredPdf.pdfBytes).toBeDefined();
     expect(Array.from(restoredPdf.pdfBytes!)).toEqual(Array.from(rawPdfBytes));

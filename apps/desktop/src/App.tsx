@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   BookMarked,
   BookOpen,
   Check,
@@ -13,6 +14,7 @@ import {
   HardDrive,
   ImagePlus,
   LayoutGrid,
+  Map as MapIcon,
   Maximize2,
   Minus,
   PenTool,
@@ -25,6 +27,7 @@ import {
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   BlockClipPayloadSchema,
+  chooseOptimalStickySide,
   computeReadingWidthCamera,
   findAncestorRevealPath,
   findPageAtWorldPoint,
@@ -35,6 +38,7 @@ import {
   type AnchorRef,
   type BlockAnchor,
   type BlockClipPayload,
+  type BookmarkEntry,
   type CameraState,
   type ClipPayload,
   type DocumentMeta,
@@ -48,11 +52,17 @@ import {
   type TextHighlight,
 } from "@marginalia/shared";
 import { ReadingCanvas } from "./canvas/ReadingCanvas";
+import { BookmarkPopover } from "./components/BookmarkPopover";
 import { DocFindBar, type DocFindMatch } from "./components/DocFindBar";
+import { DocumentMinimap } from "./components/DocumentMinimap";
 import { FloatingToolPill } from "./components/FloatingToolPill";
 import { HighlightsDrawer } from "./components/HighlightsDrawer";
 import { OutlinePopover } from "./components/OutlinePopover";
 import { ThemePicker } from "./components/ThemePicker";
+import {
+  TopChromeOverflowBar,
+  type OverflowActionItem,
+} from "./components/TopChromeOverflowBar";
 import { BlockLayoutRegistry } from "./documents/blockLayoutMap";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import {
@@ -73,6 +83,7 @@ import { BackupImportModal } from "./library/BackupImportModal";
 import { BookshelfView, type DocumentJumpTarget } from "./library/BookshelfView";
 import {
   createEmptyHistory,
+  DEFAULT_HIGHLIGHTER_SIZE,
   HIGHLIGHTER_SWATCHES,
   pushHistory,
   redoHistory,
@@ -88,6 +99,12 @@ import {
   type PencilMode,
   type StoredThemePrefs,
 } from "./state/studioState";
+import {
+  applyPaperBackgroundToRoot,
+  BOOK_FIT_MARGIN_RATIO,
+  DEFAULT_PAPER_BG_CONFIG,
+  type PaperBgConfig,
+} from "./styles/paperBackground";
 import type { RestoreResult } from "./storage/backupRestore";
 import {
   base64ToUint8Array,
@@ -301,6 +318,52 @@ export function App() {
     initialCustom.highlighter,
   );
   const [strokeSize, setStrokeSize] = useState<number>(3.0);
+  const [highlighterSize, setHighlighterSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("marginalia.highlighterSize.v1"));
+      return Number.isFinite(saved) && saved >= 12 && saved <= 34
+        ? saved
+        : DEFAULT_HIGHLIGHTER_SIZE;
+    } catch {
+      return DEFAULT_HIGHLIGHTER_SIZE;
+    }
+  });
+  const [verticalPanLock, setVerticalPanLock] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("marginalia.verticalPanLock.v1") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [paperBg, setPaperBg] = useState<PaperBgConfig>(() => {
+    try {
+      const raw = localStorage.getItem("marginalia.paperBg.v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PaperBgConfig>;
+        return {
+          preset: parsed.preset ?? "theme",
+          customHex: parsed.customHex,
+          tintPdfs: Boolean(parsed.tintPdfs),
+        };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_PAPER_BG_CONFIG;
+  });
+  const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("marginalia.minimapOpen.v1");
+      if (saved === "true") return true;
+      if (saved === "false") return false;
+    } catch {
+      // Ignore
+    }
+    return typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+  });
+  const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
+  const bookmarksRef = useRef<BookmarkEntry[]>(bookmarks);
+  bookmarksRef.current = bookmarks;
 
   const [freehandHighlighter, setFreehandHighlighter] = useState<boolean>(false);
   const [freehandPen, setFreehandPen] = useState<boolean>(false);
@@ -359,6 +422,39 @@ export function App() {
       // Ignore storage errors
     }
   }, [eraserSize]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.highlighterSize.v1", String(highlighterSize));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [highlighterSize]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.verticalPanLock.v1", String(verticalPanLock));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [verticalPanLock]);
+
+  useEffect(() => {
+    applyPaperBackgroundToRoot(paperBg);
+    try {
+      localStorage.setItem("marginalia.paperBg.v1", JSON.stringify(paperBg));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [paperBg, themeFamily, appearance]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("marginalia.minimapOpen.v1", String(minimapOpen));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [minimapOpen]);
   const [penDetected, setPenDetected] = useState<boolean>(false);
   const [statusHint, setStatusHint] = useState<string | null>(null);
 
@@ -515,6 +611,7 @@ export function App() {
       callouts: [],
       stickies: curPresent.stickies,
       textBoxes: curPresent.textBoxes,
+      bookmarks: bookmarksRef.current,
       viewState: {
         deviceId: getDeviceId(),
         cameraX: curCam.x,
@@ -659,23 +756,38 @@ export function App() {
       stickies: bundle.stickies ?? [],
       textBoxes: bundle.textBoxes ?? [],
     };
+    const nextBookmarks: BookmarkEntry[] = Array.isArray(bundle.bookmarks) ? bundle.bookmarks : [];
+    const autoBookmark = nextBookmarks.find((b) => b.kind === "auto");
     const nextBoardMode: BoardMode = bundle.viewState?.boardMode ?? "continuous";
-    const nextCamera: CameraState = bundle.viewState
+    const nextCamera: CameraState = autoBookmark
       ? {
-          x: bundle.viewState.cameraX,
-          y: bundle.viewState.cameraY,
-          scale: bundle.viewState.scale,
+          x: autoBookmark.cameraX,
+          y: autoBookmark.cameraY,
+          scale: autoBookmark.scale,
         }
-      : computeReadingWidthCamera(nextFrames, window.innerWidth, window.innerHeight, 0.26);
+      : bundle.viewState
+        ? {
+            x: bundle.viewState.cameraX,
+            y: bundle.viewState.cameraY,
+            scale: bundle.viewState.scale,
+          }
+        : computeReadingWidthCamera(
+            nextFrames,
+            window.innerWidth,
+            window.innerHeight,
+            BOOK_FIT_MARGIN_RATIO,
+          );
 
     docMetaRef.current = bundle.meta;
     framesRef.current = nextFrames;
     historyPresentRef.current = nextPresent;
     cameraRef.current = nextCamera;
     boardModeRef.current = nextBoardMode;
+    bookmarksRef.current = nextBookmarks;
 
     setDocMeta(bundle.meta);
     setFrames(nextFrames);
+    setBookmarks(nextBookmarks);
     setSavedFreeformFrames(null);
     setBoardMode(nextBoardMode);
     setLinkingStickyId(null);
@@ -2007,11 +2119,113 @@ export function App() {
       frames,
       window.innerWidth,
       window.innerHeight,
-      0.26,
+      BOOK_FIT_MARGIN_RATIO,
       Math.max(0, centerWorld.y),
     );
     setCamera(next);
   }, [camera, frames]);
+
+  const currentReadingPage = useMemo(() => {
+    if (frames.length === 0) return { frame: undefined as PageFrame | undefined, pageNumber: 1 };
+    const midWorldY = (window.innerHeight * 0.42 - camera.y) / Math.max(0.1, camera.scale);
+    let best = frames[0]!;
+    let bestDist = Infinity;
+    for (const f of frames) {
+      const clampedY = Math.max(f.y, Math.min(f.y + f.height, midWorldY));
+      const d = Math.abs(clampedY - midWorldY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = f;
+      }
+    }
+    return { frame: best, pageNumber: best.index + 1 };
+  }, [camera.scale, camera.y, frames]);
+
+  // Auto-save the "auto" reading-state bookmark whenever camera settles on a page
+  useEffect(() => {
+    if (!hydrated || activeView !== "reader" || frames.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const targetFrame = currentReadingPage.frame ?? frames[0];
+      if (!targetFrame) return;
+      const now = new Date().toISOString();
+      setBookmarks((prev) => {
+        const existing = prev.find((b) => b.kind === "auto");
+        if (
+          existing &&
+          existing.pageId === targetFrame.id &&
+          Math.abs(existing.cameraX - camera.x) < 4 &&
+          Math.abs(existing.cameraY - camera.y) < 4 &&
+          Math.abs(existing.scale - camera.scale) < 0.01
+        ) {
+          return prev;
+        }
+        const autoEntry: BookmarkEntry = {
+          id: existing?.id ?? "bm-auto",
+          pageId: targetFrame.id,
+          pageIndex: targetFrame.index,
+          cameraX: camera.x,
+          cameraY: camera.y,
+          scale: camera.scale,
+          label: `Last read (Page ${targetFrame.index + 1})`,
+          note: "",
+          kind: "auto",
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        dirtyRef.current = true;
+        return [autoEntry, ...prev.filter((b) => b.kind !== "auto")];
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [activeView, camera.scale, camera.x, camera.y, currentReadingPage.frame, frames, hydrated]);
+
+  const handleSaveManualBookmark = useCallback(
+    (label: string, note: string) => {
+      const targetFrame = currentReadingPage.frame ?? framesRef.current[0];
+      if (!targetFrame) return;
+      const now = new Date().toISOString();
+      const entry: BookmarkEntry = {
+        id: makeEntityId("bm"),
+        pageId: targetFrame.id,
+        pageIndex: targetFrame.index,
+        cameraX: cameraRef.current.x,
+        cameraY: cameraRef.current.y,
+        scale: cameraRef.current.scale,
+        label: label || `Page ${targetFrame.index + 1}`,
+        note,
+        kind: "manual",
+        createdAt: now,
+        updatedAt: now,
+      };
+      dirtyRef.current = true;
+      setBookmarks((prev) => [entry, ...prev]);
+      setStatusHint(`Bookmarked "${entry.label}" (Page ${entry.pageIndex + 1})`);
+      window.setTimeout(() => setStatusHint(null), 2000);
+    },
+    [currentReadingPage.frame],
+  );
+
+  const handleJumpToBookmark = useCallback((bm: BookmarkEntry) => {
+    setCamera({
+      x: bm.cameraX,
+      y: bm.cameraY,
+      scale: bm.scale,
+    });
+    setStatusHint(`Jumped to ${bm.label || `Page ${bm.pageIndex + 1}`}`);
+    window.setTimeout(() => setStatusHint(null), 1600);
+  }, []);
+
+  const handleDeleteBookmark = useCallback((id: string) => {
+    dirtyRef.current = true;
+    setBookmarks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const handleScrubMinimapWorldY = useCallback((worldY: number) => {
+    setCamera((cam) => ({
+      ...cam,
+      y: window.innerHeight * 0.5 - worldY * cam.scale,
+    }));
+  }, []);
 
   const handleToggleBoardMode = useCallback(() => {
     if (boardMode === "continuous") {
@@ -2165,18 +2379,46 @@ export function App() {
   );
 
   const spawnLinkedSticky = useCallback(
-    (pageId: string, anchorRect: Rect, highlightId?: string) => {
+    (
+      pageId: string,
+      anchorRect: Rect,
+      highlightId?: string,
+      strokeId?: string,
+      shapeKind?: "underline" | "circle" | "highlight" | "point",
+    ) => {
       const frame = frames.find((f) => f.id === pageId);
       if (!frame) return;
 
       const anchorX = anchorRect.x + anchorRect.width / 2;
       const anchorY = anchorRect.y + anchorRect.height / 2;
-      const side: "left" | "right" = anchorX < frame.width * 0.25 ? "left" : "right";
       const width = 224;
       const height = 160;
+      const rightMarginX = frame.x + frame.width + 38;
+      const leftMarginX = frame.x - width - 38;
+      const desiredWorldY = frame.y + anchorY;
+
+      const curStickies = historyPresentRef.current.stickies;
+      const rightLoad = curStickies.filter(
+        (s) =>
+          s.space === "world" &&
+          Math.abs(s.x - rightMarginX) < 130 &&
+          Math.abs(s.y - desiredWorldY) < 220,
+      ).length;
+      const leftLoad = curStickies.filter(
+        (s) =>
+          s.space === "world" &&
+          Math.abs(s.x - leftMarginX) < 130 &&
+          Math.abs(s.y - desiredWorldY) < 220,
+      ).length;
+
+      const side: "left" | "right" = chooseOptimalStickySide(anchorRect, frame.width, {
+        shapeKind,
+        leftLoad,
+        rightLoad,
+      });
 
       setHistory((prev) => {
-        const marginX = side === "right" ? frame.x + frame.width + 38 : frame.x - width - 38;
+        const marginX = side === "right" ? rightMarginX : leftMarginX;
         const existingInColumn = prev.present.stickies
           .filter((s) => s.space === "world" && Math.abs(s.x - marginX) < 120)
           .map((s) => ({ y: s.y, height: s.folded ? 34 : s.height }));
@@ -2193,6 +2435,7 @@ export function App() {
           id: makeEntityId("anc"),
           pageId,
           highlightId,
+          strokeId: strokeId ?? linkedHl?.linkedStrokeIds?.[0],
           point: { x: anchorX, y: anchorY },
           anchor: linkedHl?.anchor,
         };
@@ -2288,14 +2531,25 @@ export function App() {
     (hl: TextHighlight) => {
       const first = hl.rects[0];
       if (!first) return;
-      spawnLinkedSticky(hl.pageId, first, hl.id);
+      const shapeKind =
+        hl.source === "pen-circle"
+          ? "circle"
+          : hl.source === "pen-underline"
+            ? "underline"
+            : "highlight";
+      spawnLinkedSticky(hl.pageId, first, hl.id, hl.linkedStrokeIds?.[0], shapeKind);
     },
     [spawnLinkedSticky],
   );
 
   const handleCreateStickyForPoint = useCallback(
-    (pageId: string, anchorRect: Rect) => {
-      spawnLinkedSticky(pageId, anchorRect);
+    (
+      pageId: string,
+      anchorRect: Rect,
+      strokeId?: string,
+      shapeKind?: "underline" | "circle" | "highlight" | "point",
+    ) => {
+      spawnLinkedSticky(pageId, anchorRect, undefined, strokeId, shapeKind ?? "point");
     },
     [spawnLinkedSticky],
   );
@@ -3241,176 +3495,10 @@ export function App() {
             )}
           </header>
 
-          {/* Quiet Top-Right Controls: Export PDF, Notes, Scroll/Freeform, Zoom, Theme */}
-          <div className="corner-bar corner-bar--right">
-            {penDetected && (
-              <span
-                className="pen-status-pill"
-                title="Windows Ink / HP Pen detected — Palm rejection active"
-              >
-                <span className="pen-status-dot" />
-                Pen Active
-              </span>
-            )}
-
-            <button
-              type="button"
-              className={`chrome-btn ${findBarOpen ? "chrome-btn--active" : ""}`}
-              title="Find in document (Ctrl+F)"
-              aria-pressed={findBarOpen}
-              onClick={() => setFindBarOpen((v) => !v)}
-            >
-              <Search size={14} />
-              <span>Find</span>
-            </button>
-
-            {/* Export PDF & Backup Menu */}
-            <div className="export-menu-anchor" ref={exportMenuRef}>
-              <button
-                type="button"
-                className={`chrome-btn ${exportMenuOpen ? "chrome-btn--active" : ""}`}
-                title="Export this document & all notes as PDF, or open Backup & Import"
-                aria-expanded={exportMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setExportMenuOpen((v) => !v);
-                }}
-              >
-                <Download size={14} />
-                <span>Export</span>
-              </button>
-
-              {exportMenuOpen && (
-                <div className="export-popover" role="menu" aria-label="Export options">
-                  <div className="doc-switcher-header">
-                    <span>Export as PDF</span>
-                  </div>
-                  <div className="export-menu-list">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="export-menu-item"
-                      onClick={() => void handleExportActivePdf("annotated-with-notes")}
-                    >
-                      <strong>Annotated Document + Notes (PDF)</strong>
-                      <span>All pages, margins, ink, stickies &amp; summary sheet</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="export-menu-item"
-                      onClick={() => void handleExportActivePdf("annotated-only")}
-                    >
-                      <strong>Annotated Pages Only (PDF)</strong>
-                      <span>Visual pages with margin sticky notes &amp; ink</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="export-menu-item"
-                      onClick={() => void handleExportActivePdf("notes-summary")}
-                    >
-                      <strong>Notes &amp; Highlights Summary (PDF)</strong>
-                      <span>Printable sheet of underlined quotes &amp; sticky notes</span>
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    className="doc-switcher-footer-btn"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      setBackupModalOpen(true);
-                    }}
-                  >
-                    <HardDrive size={13} />
-                    <span>100% Full Library Backup &amp; Import…</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Multi-Source + Add Menu (Image, Text Page, or Another Saved Webpage in same window!) */}
-            <div className="export-menu-anchor" ref={addMenuRef}>
-              <button
-                type="button"
-                className={`chrome-btn ${addMenuOpen ? "chrome-btn--active" : ""}`}
-                title="Add another image, text note page, or saved article to this window"
-                aria-expanded={addMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setExportMenuOpen(false);
-                  setZoomMenuOpen(false);
-                  setAddMenuOpen((v) => !v);
-                }}
-              >
-                <Plus size={14} />
-                <span>Add</span>
-              </button>
-
-              {addMenuOpen && (
-                <div className="export-popover" role="menu" aria-label="Add content to workspace">
-                  <div className="doc-switcher-header">
-                    <span>Add to Current Window</span>
-                  </div>
-                  <div className="export-menu-list">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="export-menu-item"
-                      onClick={() => imageInputRef.current?.click()}
-                    >
-                      <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <ImagePlus size={13} /> Add Image / Photo
-                      </strong>
-                      <span>Insert any graphic to annotate or rearrange</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="export-menu-item"
-                      onClick={handleAddTextPage}
-                    >
-                      <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <FilePlus2 size={13} /> Add Text Note Page
-                      </strong>
-                      <span>Blank paper sheet for typing or sketching</span>
-                    </button>
-                  </div>
-                  {libraryBundles.filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id).length > 0 && (
-                    <>
-                      <div className="doc-switcher-header" style={{ borderTop: "1px solid var(--chrome-border)" }}>
-                        <span>Combine Saved Web Page</span>
-                      </div>
-                      <div className="doc-switcher-list" style={{ maxHeight: 170 }}>
-                        {libraryBundles
-                          .filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id)
-                          .slice(0, 8)
-                          .map((b) => (
-                            <button
-                              key={b.meta.id}
-                              type="button"
-                              role="menuitem"
-                              className="doc-switcher-item"
-                              onClick={() => void handleAddSavedDocToWorkspace(b.meta.id)}
-                            >
-                              <span className="doc-switcher-icon">
-                                <Globe size={13} />
-                              </span>
-                              <span className="doc-switcher-info">
-                                <span className="doc-switcher-name">{b.meta.title}</span>
-                              </span>
-                            </button>
-                          ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {docMeta.source === "web" &&
+          {/* Single-Row Priority Top-Right Bar: overflowing actions fold cleanly into the `…` three-dots menu */}
+          {(() => {
+            const canSplitPages =
+              docMeta.source === "web" &&
               frames.some(
                 (f) =>
                   ((f.contentKind === "block-ir" && !f.blockIds?.length) ||
@@ -3418,115 +3506,384 @@ export function App() {
                       f.contentKind !== "web-slice" &&
                       !f.sliceOffsetY)) &&
                   f.height > 1250,
-              ) && (
-              <button
-                type="button"
-                className="chrome-btn"
-                title="Divide continuous webpage cleanly into numbered pages without cutting paragraphs"
-                onClick={handleSplitContinuousIntoPages}
-              >
-                <Scissors size={14} />
-                <span>Split Pages</span>
-              </button>
-            )}
+              );
 
-            <button
-              type="button"
-              className={`chrome-btn ${pencilOnly ? "chrome-btn--active" : ""}`}
-              title="Pencil-Only Mode — ignores touch/palm input and adds a pen-draggable scrollbar"
-              aria-pressed={pencilOnly}
-              onClick={() => {
-                setPencilOnly((v) => {
-                  const next = !v;
-                  setStatusHint(next ? "Pencil-Only Mode ON — touch ignored, scrollbar shown" : "Pencil-Only Mode OFF — touch pan & pinch enabled");
-                  window.setTimeout(() => setStatusHint(null), 2200);
-                  return next;
-                });
-              }}
-            >
-              <PenTool size={14} />
-              <span>{pencilOnly ? "Pen Only" : "Pen"}</span>
-            </button>
+            const manualBookmarkCount = bookmarks.filter((b) => b.kind === "manual").length;
 
-            <button
-              type="button"
-              className={`chrome-btn ${drawerOpen ? "chrome-btn--active" : ""}`}
-              title="Toggle Highlights & Notes drawer (L)"
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              <BookMarked size={14} />
-              <span>Notes</span>
-              {drawerCount > 0 && <span className="badge-count">{drawerCount}</span>}
-            </button>
+            const rightBarItems: OverflowActionItem[] = [
+              {
+                id: "find",
+                label: "Find",
+                title: "Find in document (Ctrl+F)",
+                priority: 95,
+                active: findBarOpen,
+                icon: <Search size={14} />,
+                onClick: () => setFindBarOpen((v) => !v),
+              },
+              {
+                id: "notes",
+                label: "Notes",
+                title: "Toggle Marks, Highlights, Notes & Bookmarks drawer (L)",
+                priority: 90,
+                active: drawerOpen,
+                badge: drawerCount > 0 ? drawerCount : undefined,
+                icon: <BookMarked size={14} />,
+                onClick: () => setDrawerOpen((v) => !v),
+              },
+              {
+                id: "bookmark",
+                label: "Bookmark",
+                title: `Bookmarks — auto-saves spot (Page ${currentReadingPage.pageNumber})`,
+                priority: 85,
+                active: manualBookmarkCount > 0,
+                badge: manualBookmarkCount > 0 ? manualBookmarkCount : undefined,
+                icon: <BookOpen size={14} />,
+                onClick: () =>
+                  handleSaveManualBookmark(`Page ${currentReadingPage.pageNumber}`, ""),
+                renderCustomInline: () => (
+                  <BookmarkPopover
+                    bookmarks={bookmarks}
+                    currentPageNumber={currentReadingPage.pageNumber}
+                    currentZoomPercent={Math.round(camera.scale * 100)}
+                    onSaveManualBookmark={handleSaveManualBookmark}
+                    onJumpToBookmark={handleJumpToBookmark}
+                    onDeleteBookmark={handleDeleteBookmark}
+                  />
+                ),
+              },
+              {
+                id: "pan-lock",
+                label: verticalPanLock ? "Y-Lock" : "Pan Lock",
+                title: verticalPanLock
+                  ? "Vertical Pan Lock ON — ignores small horizontal drift when scrolling/panning"
+                  : "Vertical Pan Lock OFF — click to lock scrolling vertically",
+                priority: 80,
+                active: verticalPanLock,
+                icon: <ArrowUpDown size={14} />,
+                onClick: () => {
+                  setVerticalPanLock((v) => {
+                    const next = !v;
+                    setStatusHint(
+                      next
+                        ? "Vertical Pan Lock ON — vertical scrolling stabilized"
+                        : "Vertical Pan Lock OFF — free 2D panning",
+                    );
+                    window.setTimeout(() => setStatusHint(null), 2000);
+                    return next;
+                  });
+                },
+              },
+              {
+                id: "minimap",
+                label: "Map",
+                title: minimapOpen ? "Hide document minimap preview" : "Show VS Code-style document minimap",
+                priority: 75,
+                active: minimapOpen,
+                icon: <MapIcon size={14} />,
+                onClick: () => setMinimapOpen((v) => !v),
+              },
+              {
+                id: "board-mode",
+                label: boardMode === "freeform" ? "Freeform" : "Scroll",
+                title: "Toggle between Continuous Vertical Reading and Freeform 2D Board",
+                priority: 70,
+                active: boardMode === "freeform",
+                icon: boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />,
+                onClick: handleToggleBoardMode,
+              },
+              {
+                id: "pen-only",
+                label: pencilOnly ? "Pen Only" : "Pen",
+                title: "Pencil-Only Mode — ignores touch/palm input and adds a pen-draggable scrollbar",
+                priority: 65,
+                active: pencilOnly,
+                icon: <PenTool size={14} />,
+                onClick: () => {
+                  setPencilOnly((v) => {
+                    const next = !v;
+                    setStatusHint(
+                      next
+                        ? "Pencil-Only Mode ON — touch ignored, scrollbar shown"
+                        : "Pencil-Only Mode OFF — touch pan & pinch enabled",
+                    );
+                    window.setTimeout(() => setStatusHint(null), 2200);
+                    return next;
+                  });
+                },
+              },
+              ...(canSplitPages
+                ? [
+                    {
+                      id: "split-pages",
+                      label: "Split Pages",
+                      title: "Divide continuous webpage cleanly into numbered pages without cutting paragraphs",
+                      priority: 60,
+                      icon: <Scissors size={14} />,
+                      onClick: handleSplitContinuousIntoPages,
+                    } satisfies OverflowActionItem,
+                  ]
+                : []),
+              {
+                id: "add",
+                label: "Add",
+                title: "Add another image, text note page, or saved article to this window",
+                priority: 55,
+                active: addMenuOpen,
+                icon: <Plus size={14} />,
+                onClick: handleAddTextPage,
+                renderCustomInline: () => (
+                  <div className="export-menu-anchor" ref={addMenuRef}>
+                    <button
+                      type="button"
+                      className={`chrome-btn ${addMenuOpen ? "chrome-btn--active" : ""}`}
+                      title="Add another image, text note page, or saved article to this window"
+                      aria-expanded={addMenuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        setExportMenuOpen(false);
+                        setZoomMenuOpen(false);
+                        setAddMenuOpen((v) => !v);
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>Add</span>
+                    </button>
 
-            <button
-              type="button"
-              className={`chrome-btn ${boardMode === "freeform" ? "chrome-btn--active" : ""}`}
-              title="Toggle between Continuous Vertical Reading and Freeform 2D Board"
-              onClick={handleToggleBoardMode}
-            >
-              {boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />}
-              <span>{boardMode === "freeform" ? "Freeform" : "Scroll"}</span>
-            </button>
+                    {addMenuOpen && (
+                      <div className="export-popover" role="menu" aria-label="Add content to workspace">
+                        <div className="doc-switcher-header">
+                          <span>Add to Current Window</span>
+                        </div>
+                        <div className="export-menu-list">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="export-menu-item"
+                            onClick={() => imageInputRef.current?.click()}
+                          >
+                            <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <ImagePlus size={13} /> Add Image / Photo
+                            </strong>
+                            <span>Insert any graphic to annotate or rearrange</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="export-menu-item"
+                            onClick={handleAddTextPage}
+                          >
+                            <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <FilePlus2 size={13} /> Add Text Note Page
+                            </strong>
+                            <span>Blank paper sheet for typing or sketching</span>
+                          </button>
+                        </div>
+                        {libraryBundles.filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id).length > 0 && (
+                          <>
+                            <div className="doc-switcher-header" style={{ borderTop: "1px solid var(--chrome-border)" }}>
+                              <span>Combine Saved Web Page</span>
+                            </div>
+                            <div className="doc-switcher-list" style={{ maxHeight: 170 }}>
+                              {libraryBundles
+                                .filter((b) => b.meta.source === "web" && b.meta.id !== docMeta.id)
+                                .slice(0, 8)
+                                .map((b) => (
+                                  <button
+                                    key={b.meta.id}
+                                    type="button"
+                                    role="menuitem"
+                                    className="doc-switcher-item"
+                                    onClick={() => void handleAddSavedDocToWorkspace(b.meta.id)}
+                                  >
+                                    <span className="doc-switcher-icon">
+                                      <Globe size={13} />
+                                    </span>
+                                    <span className="doc-switcher-info">
+                                      <span className="doc-switcher-name">{b.meta.title}</span>
+                                    </span>
+                                  </button>
+                                ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "export",
+                label: "Export PDF",
+                title: "Export this document & all notes as PDF, or open Backup & Import",
+                priority: 50,
+                active: exportMenuOpen,
+                icon: <Download size={14} />,
+                onClick: () => void handleExportActivePdf("annotated-with-notes"),
+                renderCustomInline: () => (
+                  <div className="export-menu-anchor" ref={exportMenuRef}>
+                    <button
+                      type="button"
+                      className={`chrome-btn ${exportMenuOpen ? "chrome-btn--active" : ""}`}
+                      title="Export this document & all notes as PDF, or open Backup & Import"
+                      aria-expanded={exportMenuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        setExportMenuOpen((v) => !v);
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>Export</span>
+                    </button>
 
-            <button
-              type="button"
-              className={`chrome-btn hold-ring-btn ${holdingClear ? "hold-ring-btn--active" : ""}`}
-              title="Hold to clear all annotations on this document (undoable with Ctrl+Z)"
-              disabled={totalAnnotations === 0}
-              onPointerDown={(e) => {
-                if (totalAnnotations === 0 || (e.pointerType === "mouse" && e.button !== 0)) return;
-                clearHoldFiredRef.current = false;
-                setHoldingClear(true);
-                if (clearHoldTimerRef.current !== null) window.clearTimeout(clearHoldTimerRef.current);
-                clearHoldTimerRef.current = window.setTimeout(() => {
-                  clearHoldFiredRef.current = true;
-                  setHoldingClear(false);
+                    {exportMenuOpen && (
+                      <div className="export-popover" role="menu" aria-label="Export options">
+                        <div className="doc-switcher-header">
+                          <span>Export as PDF</span>
+                        </div>
+                        <div className="export-menu-list">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="export-menu-item"
+                            onClick={() => void handleExportActivePdf("annotated-with-notes")}
+                          >
+                            <strong>Annotated Document + Notes (PDF)</strong>
+                            <span>All pages, margins, ink, stickies &amp; summary sheet</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="export-menu-item"
+                            onClick={() => void handleExportActivePdf("annotated-only")}
+                          >
+                            <strong>Annotated Pages Only (PDF)</strong>
+                            <span>Visual pages with margin sticky notes &amp; ink</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="export-menu-item"
+                            onClick={() => void handleExportActivePdf("notes-summary")}
+                          >
+                            <strong>Notes &amp; Highlights Summary (PDF)</strong>
+                            <span>Printable sheet of underlined quotes &amp; sticky notes</span>
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="doc-switcher-footer-btn"
+                          onClick={() => {
+                            setExportMenuOpen(false);
+                            setBackupModalOpen(true);
+                          }}
+                        >
+                          <HardDrive size={13} />
+                          <span>100% Full Library Backup &amp; Import…</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "clear",
+                label: "Clear Annotations",
+                title: "Hold to clear all annotations on this document (undoable with Ctrl+Z)",
+                priority: 30,
+                disabled: totalAnnotations === 0,
+                danger: true,
+                icon: <Trash2 size={14} />,
+                onClick: () => {
+                  if (totalAnnotations === 0) return;
                   handleClearCanvas();
                   setStatusHint("Cleared annotations (Ctrl+Z to undo)");
                   window.setTimeout(() => setStatusHint(null), 2200);
-                }, 520);
-              }}
-              onPointerUp={() => {
-                if (clearHoldTimerRef.current !== null) {
-                  window.clearTimeout(clearHoldTimerRef.current);
-                  clearHoldTimerRef.current = null;
-                }
-                setHoldingClear(false);
-              }}
-              onPointerLeave={() => {
-                if (clearHoldTimerRef.current !== null) {
-                  window.clearTimeout(clearHoldTimerRef.current);
-                  clearHoldTimerRef.current = null;
-                }
-                setHoldingClear(false);
-              }}
-              onPointerCancel={() => {
-                if (clearHoldTimerRef.current !== null) {
-                  window.clearTimeout(clearHoldTimerRef.current);
-                  clearHoldTimerRef.current = null;
-                }
-                setHoldingClear(false);
-              }}
-              onClick={() => {
-                if (clearHoldFiredRef.current) {
-                  clearHoldFiredRef.current = false;
-                  return;
-                }
-                setStatusHint("Hold the trash icon briefly to clear all annotations");
-                window.setTimeout(() => setStatusHint(null), 1800);
-              }}
-            >
-              <Trash2 size={14} />
-            </button>
+                },
+                renderCustomInline: () => (
+                  <button
+                    type="button"
+                    className={`chrome-btn hold-ring-btn ${holdingClear ? "hold-ring-btn--active" : ""}`}
+                    title="Hold to clear all annotations on this document (undoable with Ctrl+Z)"
+                    disabled={totalAnnotations === 0}
+                    onPointerDown={(e) => {
+                      if (totalAnnotations === 0 || (e.pointerType === "mouse" && e.button !== 0)) return;
+                      clearHoldFiredRef.current = false;
+                      setHoldingClear(true);
+                      if (clearHoldTimerRef.current !== null) window.clearTimeout(clearHoldTimerRef.current);
+                      clearHoldTimerRef.current = window.setTimeout(() => {
+                        clearHoldFiredRef.current = true;
+                        setHoldingClear(false);
+                        handleClearCanvas();
+                        setStatusHint("Cleared annotations (Ctrl+Z to undo)");
+                        window.setTimeout(() => setStatusHint(null), 2200);
+                      }, 520);
+                    }}
+                    onPointerUp={() => {
+                      if (clearHoldTimerRef.current !== null) {
+                        window.clearTimeout(clearHoldTimerRef.current);
+                        clearHoldTimerRef.current = null;
+                      }
+                      setHoldingClear(false);
+                    }}
+                    onPointerLeave={() => {
+                      if (clearHoldTimerRef.current !== null) {
+                        window.clearTimeout(clearHoldTimerRef.current);
+                        clearHoldTimerRef.current = null;
+                      }
+                      setHoldingClear(false);
+                    }}
+                    onPointerCancel={() => {
+                      if (clearHoldTimerRef.current !== null) {
+                        window.clearTimeout(clearHoldTimerRef.current);
+                        clearHoldTimerRef.current = null;
+                      }
+                      setHoldingClear(false);
+                    }}
+                    onClick={() => {
+                      if (clearHoldFiredRef.current) {
+                        clearHoldFiredRef.current = false;
+                        return;
+                      }
+                      setStatusHint("Hold the trash icon briefly to clear all annotations");
+                      window.setTimeout(() => setStatusHint(null), 1800);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                ),
+              },
+            ];
 
-            <ThemePicker
-              family={themeFamily}
-              appearance={appearance}
-              onChangeFamily={handleChangeThemeFamily}
-              onChangeAppearance={handleChangeAppearance}
-            />
-          </div>
+            return (
+              <TopChromeOverflowBar
+                className="corner-bar corner-bar--right"
+                items={rightBarItems}
+                leading={
+                  penDetected ? (
+                    <span
+                      className="pen-status-pill"
+                      title="Windows Ink / HP Pen detected — Palm rejection active"
+                    >
+                      <span className="pen-status-dot" />
+                      Pen Active
+                    </span>
+                  ) : undefined
+                }
+                trailing={
+                  <ThemePicker
+                    family={themeFamily}
+                    appearance={appearance}
+                    paperBg={paperBg}
+                    onChangeFamily={handleChangeThemeFamily}
+                    onChangeAppearance={handleChangeAppearance}
+                    onChangePaperBg={setPaperBg}
+                  />
+                }
+              />
+            );
+          })()}
           </div>
 
           <DocFindBar
@@ -3579,10 +3936,13 @@ export function App() {
             strokeColor={activeColor}
             noteInkColor={penColor}
             strokeSize={strokeSize}
+            highlighterSize={highlighterSize}
             freehandHighlighter={freehandHighlighter}
             freehandPen={freehandPen}
             barrelAction={barrelAction}
             pencilOnly={pencilOnly}
+            verticalPanLock={verticalPanLock}
+            tintPdfs={paperBg.tintPdfs}
             dismissNoteSignal={dismissNoteSignal}
             theme={appearance}
             boardMode={boardMode}
@@ -3603,18 +3963,38 @@ export function App() {
             pulsingBlockId={pulsingBlockId}
           />
 
+          {/* VS Code-style Top-Right Document Minimap Preview Pane */}
+          {minimapOpen && frames.length > 0 && (
+            <DocumentMinimap
+              frames={frames}
+              camera={camera}
+              highlights={history.present.highlights}
+              stickies={history.present.stickies}
+              textBoxes={history.present.textBoxes}
+              bookmarks={bookmarks}
+              blockDoc={blockDoc}
+              drawerOpen={drawerOpen}
+              pencilOnly={pencilOnly}
+              themeKey={`${themeFamily}:${appearance}:${paperBg.preset}:${paperBg.customHex ?? ""}`}
+              onScrubWorldY={handleScrubMinimapWorldY}
+            />
+          )}
+
           {/* Collapsible Highlights & Notes Drawer */}
           <HighlightsDrawer
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}
             highlights={history.present.highlights}
             stickies={history.present.stickies}
+            bookmarks={bookmarks}
             frames={frames}
             onJumpToHighlight={handleJumpToHighlight}
             onJumpToSticky={handleJumpToSticky}
+            onJumpToBookmark={handleJumpToBookmark}
             onCreateStickyForHighlight={handleCreateStickyForHighlight}
             onDeleteHighlight={handleDeleteHighlight}
             onDeleteSticky={handleDeleteSticky}
+            onDeleteBookmark={handleDeleteBookmark}
           />
 
           {/* Bottom-Left Floating Zoom Control (Pen-Friendly Vertical Slider opening upward) */}
@@ -3700,6 +4080,8 @@ export function App() {
             onSelectColor={handleSelectColor}
             strokeSize={strokeSize}
             onChangeSize={setStrokeSize}
+            highlighterSize={highlighterSize}
+            onChangeHighlighterSize={setHighlighterSize}
             freehandHighlighter={freehandHighlighter}
             onToggleFreehandHighlighter={() => setFreehandHighlighter((v) => !v)}
             freehandPen={freehandPen}
@@ -3724,8 +4106,10 @@ export function App() {
         hasActiveSession={hasActiveSession}
         themeFamily={themeFamily}
         appearance={appearance}
+        paperBg={paperBg}
         onChangeThemeFamily={handleChangeThemeFamily}
         onChangeAppearance={handleChangeAppearance}
+        onChangePaperBg={setPaperBg}
         onResumeReading={() => setActiveView("reader")}
         onOpenDocument={(docId, jumpTarget) => void openDocumentById(docId, jumpTarget)}
         onOpenPdfPicker={() => fileInputRef.current?.click()}
