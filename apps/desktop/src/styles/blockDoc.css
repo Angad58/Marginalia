@@ -847,9 +847,10 @@
   position: absolute;
   top: calc(100% + 10px);
   left: 0;
-  width: 276px;
+  width: 284px;
+  max-width: calc(100vw - 32px);
   max-height: 60vh;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 8px;
   border-radius: 13px;
   background: var(--chrome-bg-solid);
@@ -858,11 +859,16 @@
   z-index: 65;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   font-family: var(--font-ui);
 }
 
 .mg-outline-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 4px 8px 6px;
   font-size: 11px;
   font-weight: 700;
@@ -870,7 +876,94 @@
   text-transform: uppercase;
   color: var(--paper-muted);
   border-bottom: 1px solid var(--paper-rule);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+}
+
+.mg-outline-header-match {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.mg-outline-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-bottom: 2px;
+}
+
+.mg-outline-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--paper-muted);
+  pointer-events: none;
+}
+
+.mg-outline-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 26px;
+  border-radius: 8px;
+  border: 1px solid var(--chrome-border);
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mg-outline-search-input::placeholder {
+  color: var(--paper-muted);
+  opacity: 0.8;
+}
+
+.mg-outline-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.mg-outline-search-clear {
+  position: absolute;
+  right: 4px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--paper-muted);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.mg-outline-search-clear:hover {
+  background: var(--chrome-hover);
+  color: var(--paper-text);
+}
+
+.mg-outline-list {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+
+.mg-outline-empty {
+  flex-shrink: 0;
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--paper-muted);
 }
 
 .mg-outline-item {
@@ -879,8 +972,12 @@
   background: transparent;
   color: var(--paper-text);
   width: 100%;
+  flex-shrink: 0;
+  min-height: 30px;
   padding: 6px 8px;
   border-radius: 7px;
+  display: flex;
+  align-items: center;
   text-align: left;
   font-family: var(--font-ui);
   font-size: 12.5px;
@@ -889,6 +986,14 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mg-outline-item-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mg-outline-item:hover {
@@ -900,6 +1005,72 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+
+/* Unified Theme-Aware Scrollbars (Outline & Block Document Containers) */
+.mg-outline-list::-webkit-scrollbar,
+.mg-outline-popover::-webkit-scrollbar,
+.mg-code-pre::-webkit-scrollbar,
+.mg-table-wrap::-webkit-scrollbar,
+.mg-math-block::-webkit-scrollbar,
+.mg-svg-stage::-webkit-scrollbar,
+.mg-raw-fragment::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.mg-outline-list::-webkit-scrollbar-track,
+.mg-outline-popover::-webkit-scrollbar-track,
+.mg-code-pre::-webkit-scrollbar-track,
+.mg-table-wrap::-webkit-scrollbar-track,
+.mg-math-block::-webkit-scrollbar-track,
+.mg-svg-stage::-webkit-scrollbar-track,
+.mg-raw-fragment::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mg-outline-list::-webkit-scrollbar-thumb,
+.mg-outline-popover::-webkit-scrollbar-thumb,
+.mg-code-pre::-webkit-scrollbar-thumb,
+.mg-table-wrap::-webkit-scrollbar-thumb,
+.mg-math-block::-webkit-scrollbar-thumb,
+.mg-svg-stage::-webkit-scrollbar-thumb,
+.mg-raw-fragment::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.mg-outline-list::-webkit-scrollbar-thumb:hover,
+.mg-outline-popover::-webkit-scrollbar-thumb:hover,
+.mg-code-pre::-webkit-scrollbar-thumb:hover,
+.mg-table-wrap::-webkit-scrollbar-thumb:hover,
+.mg-math-block::-webkit-scrollbar-thumb:hover,
+.mg-svg-stage::-webkit-scrollbar-thumb:hover,
+.mg-raw-fragment::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.mg-outline-list::-webkit-scrollbar-corner,
+.mg-outline-popover::-webkit-scrollbar-corner,
+.mg-code-pre::-webkit-scrollbar-corner,
+.mg-table-wrap::-webkit-scrollbar-corner,
+.mg-math-block::-webkit-scrollbar-corner,
+.mg-svg-stage::-webkit-scrollbar-corner,
+.mg-raw-fragment::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .mg-outline-list,
+  .mg-outline-popover,
+  .mg-code-pre,
+  .mg-table-wrap,
+  .mg-math-block,
+  .mg-svg-stage,
+  .mg-raw-fragment {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 @media (max-width: 920px) {
