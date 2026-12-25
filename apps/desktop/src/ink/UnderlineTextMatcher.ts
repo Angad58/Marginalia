@@ -232,7 +232,7 @@ export function matchPenUnderlineText(
   const height = maxY - minY;
 
   // Must look reasonably like a horizontal underline (not a vertical margin bracket or tall doodle)
-  if (width < 26 || height > 28 || width / Math.max(height, 1) < 2.2) {
+  if (width < 22 || height > 36 || width / Math.max(height, 1) < 1.8) {
     return null;
   }
 
@@ -251,7 +251,79 @@ export function matchPenUnderlineText(
 
     // Underline sits near or slightly below the word's bottom baseline (or through the lower half)
     const verticalDistFromBottom = avgY - wordBottom;
-    return verticalDistFromBottom >= -w.rect.height * 0.55 && verticalDistFromBottom <= Math.max(12, w.rect.height * 0.65);
+    return (
+      verticalDistFromBottom >= -w.rect.height * 0.65 &&
+      verticalDistFromBottom <= Math.max(16, w.rect.height * 0.85)
+    );
+  });
+
+  if (matched.length === 0) return null;
+
+  const orderedWords = [...matched].sort((a, b) => a.index - b.index);
+  const rects = mergeWordRectsByLine(orderedWords);
+  const { exactText, contextBefore, contextAfter } = buildContextAround(words, orderedWords);
+  return { rects, exactText, contextBefore, contextAfter, matchedWords: orderedWords };
+}
+
+/**
+ * Pen circle / loop / box text matcher: when a user circles or boxes a word or multi-line
+ * passage with their pen or mouse, captures every word whose center sits inside the loop.
+ */
+export function matchCircledText(
+  stroke: InkStroke,
+  words: TextWordSpan[],
+): TextMatchResult | null {
+  if (words.length === 0 || stroke.snappedShape || stroke.points.length < 8) {
+    return null;
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let arcLength = 0;
+
+  for (let i = 0; i < stroke.points.length; i++) {
+    const p = stroke.points[i]!;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (i > 0) {
+      const prev = stroke.points[i - 1]!;
+      arcLength += Math.hypot(p.x - prev.x, p.y - prev.y);
+    }
+  }
+
+  const width = maxX - minX;
+  const height = maxY - minY;
+  if (width < 22 || height < 16) {
+    return null;
+  }
+
+  const first = stroke.points[0]!;
+  const last = stroke.points[stroke.points.length - 1]!;
+  const endDist = Math.hypot(last.x - first.x, last.y - first.y);
+  const diag = Math.hypot(width, height);
+
+  const isClosedLoop =
+    endDist <= Math.max(36, diag * 0.48) && arcLength >= (width + height) * 1.1;
+  const isTallEnclosingLoop = height >= 24 && arcLength >= (width + height) * 1.45;
+
+  if (!isClosedLoop && !isTallEnclosingLoop) {
+    return null;
+  }
+
+  const pad = 4;
+  const matched = words.filter((w) => {
+    const cx = w.rect.x + w.rect.width / 2;
+    const cy = w.rect.y + w.rect.height / 2;
+    return (
+      cx >= minX - pad &&
+      cx <= maxX + pad &&
+      cy >= minY - pad &&
+      cy <= maxY + pad
+    );
   });
 
   if (matched.length === 0) return null;
