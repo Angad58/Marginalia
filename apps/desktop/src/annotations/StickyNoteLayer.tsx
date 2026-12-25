@@ -1,10 +1,12 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Link2, Minimize2, Pin, Trash2, Unlink2 } from "lucide-react";
 import {
+  computeClosestGraphicAnchorPoint,
   computeElasticArrowPath,
   findPageAtWorldPoint,
   resolveHighlightRects,
   resolvePointAnchor,
+  resolveStrokeTransform,
   walkBlocks,
   type BlockAnchor,
   type BlockBox,
@@ -13,6 +15,7 @@ import {
   type InkStroke,
   type MarginaliaBlockDocument,
   type PageFrame,
+  type Point2D,
   type Rect,
   type StickyAnchor,
   type StickyColor,
@@ -33,6 +36,7 @@ import { MiniInkPad } from "./MiniInkPad";
 interface StickyNoteLayerProps {
   stickies: StickyNote[];
   highlights: TextHighlight[];
+  strokes?: InkStroke[];
   frames: PageFrame[];
   cameraRef: React.MutableRefObject<CameraState>;
   /** Debounced zoom scale (updates only after zoom settles) for crisp HiDPI sticky handwriting */
@@ -56,6 +60,30 @@ interface StickyNoteLayerProps {
 
 const STICKY_COLORS: StickyColor[] = ["butter", "sage", "blush", "sky", "cream"];
 const MARGIN_ANCHOR_REACH_PX = 320;
+
+function isNonStraightMultiPointStroke(stroke: InkStroke): boolean {
+  if (stroke.snappedShape || stroke.points.length < 4) return false;
+  const first = stroke.points[0]!;
+  const last = stroke.points[stroke.points.length - 1]!;
+  const chord = Math.hypot(last.x - first.x, last.y - first.y);
+  let minX = first.x;
+  let maxX = first.x;
+  let minY = first.y;
+  let maxY = first.y;
+  let arc = 0;
+  for (let i = 1; i < stroke.points.length; i++) {
+    const prev = stroke.points[i - 1]!;
+    const curr = stroke.points[i]!;
+    arc += Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    if (curr.x < minX) minX = curr.x;
+    if (curr.x > maxX) maxX = curr.x;
+    if (curr.y < minY) minY = curr.y;
+    if (curr.y > maxY) maxY = curr.y;
+  }
+  const width = maxX - minX;
+  const height = maxY - minY;
+  return height >= 16 || arc > Math.max(chord * 1.15, width * 1.15);
+}
 
 function collectVisibleBlockBoxesForFrame(
   frame: PageFrame,
@@ -203,6 +231,7 @@ function computeDragBlockAnchor(
 export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
   stickies,
   highlights,
+  strokes = [],
   frames,
   cameraRef,
   renderZoom,
@@ -245,6 +274,7 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
 
   const framesById = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
   const highlightsById = useMemo(() => new Map(highlights.map((h) => [h.id, h])), [highlights]);
+  const strokesById = useMemo(() => new Map(strokes.map((s) => [s.id, s])), [strokes]);
 
   const resolveStickyPlacement = (
     sticky: StickyNote,
@@ -386,6 +416,46 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
       },
       isCollapsedFallback: false,
     };
+  };
+
+  const computeClosestAnchorEdgePoint = (
+    anchor: StickyAnchor,
+    cardWorld: Rect,
+  ): Point2D | null => {
+    const linkedHl = anchor.highlightId ? highlightsById.get(anchor.highlightId) : undefined;
+    const isCircleOrMarkHl =
+      linkedHl?.source === "pen-circle" || linkedHl?.source === "pen-mark";
+
+    const strokeId = anchor.strokeId ?? linkedHl?.linkedStrokeIds?.[0];
+    if (!strokeId) return null;
+
+    const stroke = strokesById.get(strokeId);
+    if (!stroke || stroke.snappedShape || stroke.points.length === 0) return null;
+
+    if (!isCircleOrMarkHl && !isNonStraightMultiPointStroke(stroke)) {
+      return null;
+    }
+
+    let ox = 0;
+    let oy = 0;
+    if (layoutCtx) {
+      const resolved = resolveStrokeTransform(stroke, layoutCtx);
+      if (!resolved.visible) return null;
+      ox = resolved.ox + resolved.dx;
+      oy = resolved.oy + resolved.dy;
+    } else if (stroke.space === "page" && stroke.pageId) {
+      const strokeFrame = framesById.get(stroke.pageId);
+      if (strokeFrame) {
+        ox = strokeFrame.x;
+        oy = strokeFrame.y;
+      }
+    }
+
+    const cardCenter: Point2D = {
+      x: cardWorld.x + cardWorld.width / 2,
+      y: cardWorld.y + cardWorld.height / 2,
+    };
+    return computeClosestGraphicAnchorPoint(stroke.points, cardCenter, ox, oy, 4);
   };
 
   const handleDragStart = (sticky: StickyNote, e: React.PointerEvent<HTMLElement>) => {
@@ -545,11 +615,20 @@ export const StickyNoteLayer: React.FC<StickyNoteLayerProps> = React.memo(({
 
             const anchorResolved = computeAnchorWorldRect(anchor, frame);
             if (!anchorResolved) return null;
-            const geo = computeElasticArrowPath(anchorResolved.rect, cardWorld);
+            const exactEdgePoint = anchorResolved.isCollapsedFallback
+              ? null
+              : computeClosestAnchorEdgePoint(anchor, cardWorld);
+            const geo = computeElasticArrowPath(anchorResolved.rect, cardWorld, exactEdgePoint);
             const [tip, leftWing, rightWing] = geo.arrowHeadPoints;
             const pointsStr = `${tip.x.toFixed(1)},${tip.y.toFixed(1)} ${leftWing.x.toFixed(1)},${leftWing.y.toFixed(1)} ${rightWing.x.toFixed(1)},${rightWing.y.toFixed(1)}`;
             const isLinking = linkingStickyId === sticky.id;
-            const opacity = sticky.folded ? 0.35 : isLinking ? 0.95 : 0.76;
+            const opacity = sticky.folded
+              ? 0.35
+              : isLinking
+                ? 0.95
+                : anchorResolved.isCollapsedFallback
+                  ? 0.5
+                  : 0.62;
 
             return (
               <g key={`${sticky.id}-${anchor.id}`} className="callout-arrow-group">
