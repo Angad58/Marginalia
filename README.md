@@ -15,6 +15,16 @@
 
 ---
 
+## Downloads (v0.2.0)
+
+Pre-built Windows installers and the companion Chrome extension are committed directly in [`releases/v0.2.0/`](releases/v0.2.0/):
+
+- **Windows NSIS Installer (`.exe`, 2.69 MiB):** [Marginalia_v0.2.0_x64-setup.exe](releases/v0.2.0/Marginalia_v0.2.0_x64-setup.exe)
+- **Windows MSI Installer (`.msi`, 3.61 MiB):** [Marginalia_v0.2.0_x64_en-US.msi](releases/v0.2.0/Marginalia_v0.2.0_x64_en-US.msi)
+- **Chrome Extension (Unpacked `.zip`, 68 KB):** [Marginalia_v0.2.0_chrome-extension.zip](releases/v0.2.0/Marginalia_v0.2.0_chrome-extension.zip) — unzip and load via `chrome://extensions` → **Developer mode** → **Load unpacked**
+
+---
+
 ## Why Marginalia?
 
 Reading long-form web articles and technical PDFs on a PC or 2-in-1 stylus laptop usually forces a trade-off:
