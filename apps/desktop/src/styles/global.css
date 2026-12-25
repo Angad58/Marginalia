@@ -27,11 +27,23 @@ body,
   background-color: var(--desk-bg);
 }
 
-/* Quiet Corner Chrome — keeps 95%+ of screen pure reading & margins */
-.corner-bar {
+/* Quiet Corner Chrome — single collision-proof flex row keeps 95%+ of screen pure reading & margins */
+.top-chrome-row {
   position: fixed;
   top: 14px;
+  left: 16px;
+  right: 16px;
   z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  pointer-events: none;
+}
+
+.corner-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -42,17 +54,21 @@ body,
   box-shadow: var(--chrome-shadow);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
+  pointer-events: auto;
+  max-width: 100%;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .corner-bar--left {
-  left: 16px;
   padding: 5px 12px 5px 10px;
   gap: 10px;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .corner-bar--right {
-  right: 16px;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 
 .brand-mark {
@@ -3441,25 +3457,27 @@ body,
   user-select: text;
 }
 
-/* Portrait & Narrow Screen Top-Bar Responsiveness — prevents left/right corner bars collapsing into each other */
-@media (max-width: 1140px) {
+/* Portrait & Narrow Screen Top-Bar Responsiveness — flex-wrap mathematically guarantees zero overlap at every DPI/portrait size */
+@media (max-width: 1180px) {
+  .top-chrome-row {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    gap: 6px 8px;
+  }
+
   .corner-bar {
     gap: 3px;
     padding: 4px 6px;
   }
 
   .corner-bar--left {
-    left: 12px;
     gap: 6px;
     padding: 4px 8px;
   }
 
-  .corner-bar--right {
-    right: 12px;
-  }
-
   .doc-title {
-    max-width: 132px;
+    max-width: 140px;
   }
 
   .corner-bar--right .chrome-btn span:not(.badge-count) {
@@ -3471,12 +3489,9 @@ body,
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 900px) {
   .corner-bar--left {
-    top: 10px;
-    left: 10px;
-    right: 10px;
-    max-width: calc(100vw - 20px);
+    flex: 1 1 100%;
   }
 
   .corner-bar--left .doc-switcher-anchor {
@@ -3493,25 +3508,24 @@ body,
   }
 
   .corner-bar--right {
-    top: 56px;
-    left: 10px;
-    right: 10px;
+    flex: 1 1 100%;
+    margin-left: 0;
     justify-content: space-between;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .corner-bar--right::-webkit-scrollbar {
-    display: none;
   }
 
   .corner-bar--right .chrome-btn span:not(.badge-count) {
     display: inline;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .zoom-corner-dock {
     left: 10px;
     bottom: 72px;
+  }
+}
+
+@media (max-width: 600px) {
+  .corner-bar--right .chrome-btn span:not(.badge-count) {
+    display: none;
   }
 }

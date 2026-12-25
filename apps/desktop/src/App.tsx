@@ -2168,8 +2168,10 @@ export function App() {
       {/* Reading Desk Chrome & Canvas (visible when a book/article is open) */}
       {activeView === "reader" && (
         <>
-          {/* Quiet Top-Left: Clicking Marginalia returns to Home Library */}
-          <header className="corner-bar corner-bar--left">
+          {/* Collision-proof Top Chrome Row: mathematically prevents left & right menus overlapping in any portrait/DPI size */}
+          <div className="top-chrome-row">
+            {/* Quiet Top-Left: Clicking Marginalia returns to Home Library */}
+            <header className="corner-bar corner-bar--left">
             <button
               type="button"
               className="brand-mark brand-mark--btn"
@@ -2558,6 +2560,7 @@ export function App() {
               onChangeFamily={handleChangeThemeFamily}
               onChangeAppearance={handleChangeAppearance}
             />
+          </div>
           </div>
 
           {/* Expandable 2D Reading Canvas, HP Pen Engine, Select & Delete & Multi-Anchor Sticky Notes */}
