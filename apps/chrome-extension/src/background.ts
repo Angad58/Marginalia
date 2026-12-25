@@ -87,9 +87,18 @@ export async function fetchAssetBatch(
         if (totalInlinedBytes + buf.byteLength > TOTAL_INLINED_MAX_BYTES) continue;
 
         const headerMime = res.headers.get("content-type")?.split(";")[0]?.trim();
+        if (
+          headerMime &&
+          !headerMime.toLowerCase().startsWith("image/") &&
+          headerMime.toLowerCase() !== "application/octet-stream"
+        ) {
+          continue;
+        }
         const fallbackMime = nextAssets[idsByUrl.get(url)![0]!]?.mimeType || "image/png";
         const mimeType =
-          headerMime && headerMime.startsWith("image/") ? headerMime : fallbackMime;
+          headerMime && headerMime.toLowerCase().startsWith("image/")
+            ? headerMime.toLowerCase()
+            : fallbackMime;
         const dataUrl = `data:${mimeType};base64,${arrayBufferToBase64(buf)}`;
         totalInlinedBytes += buf.byteLength;
 

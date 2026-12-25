@@ -20,6 +20,8 @@ export const TextRangeAnchorSchema = z.object({
   commitOriginX: z.number(),
   commitOriginY: z.number(),
   refSpanWidth: z.number().positive().optional(),
+  tipOffsetX: z.number().optional(),
+  tipOffsetY: z.number().optional(),
 });
 export type TextRangeAnchor = z.infer<typeof TextRangeAnchorSchema>;
 
@@ -150,17 +152,21 @@ function resolveEndpoint(
   const box = ctx.getBlockBox(endpoint.pageId, endpoint.blockId);
 
   if (box && !box.visible) {
+    const tipOx = endpoint.kind === "text-range" ? (endpoint.tipOffsetX ?? 0) : 0;
+    const tipOy = endpoint.kind === "text-range" ? (endpoint.tipOffsetY ?? 0) : 0;
     return {
       visible: false,
       dx: 0,
       dy: 0,
-      worldX: fx + endpoint.commitOriginX,
-      worldY: fy + endpoint.commitOriginY,
+      worldX: fx + endpoint.commitOriginX + tipOx,
+      worldY: fy + endpoint.commitOriginY + tipOy,
       collapsedHostBlockId: box.collapsedHostBlockId,
     };
   }
 
   if (endpoint.kind === "text-range") {
+    const tipOx = endpoint.tipOffsetX ?? 0;
+    const tipOy = endpoint.tipOffsetY ?? 0;
     const rects = ctx.getTextRangeRects(
       endpoint.pageId,
       endpoint.blockId,
@@ -176,16 +182,16 @@ function resolveEndpoint(
         visible: true,
         dx: liveOriginX - endpoint.commitOriginX,
         dy: liveOriginY - endpoint.commitOriginY,
-        worldX: fx + liveOriginX,
-        worldY: fy + liveOriginY + endpoint.baselineOffsetY,
+        worldX: fx + liveOriginX + tipOx,
+        worldY: fy + liveOriginY + endpoint.baselineOffsetY + tipOy,
       };
     }
     return {
       visible: true,
       dx: 0,
       dy: 0,
-      worldX: fx + endpoint.commitOriginX,
-      worldY: fy + endpoint.commitOriginY + endpoint.baselineOffsetY,
+      worldX: fx + endpoint.commitOriginX + tipOx,
+      worldY: fy + endpoint.commitOriginY + endpoint.baselineOffsetY + tipOy,
     };
   }
 

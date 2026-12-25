@@ -11,6 +11,7 @@ import {
   resolveHighlightRects,
   resolvePointAnchor,
   resolveStrokeTransform,
+  type AnchorRef,
   type Block,
   type BlockBox,
   type BlockLayoutContext,
@@ -238,30 +239,85 @@ function buildFallbackLayoutContext(
   };
 }
 
+function getAnchorPageId(anchor: AnchorRef | undefined, fallbackPageId?: string): string | undefined {
+  if (!anchor) return fallbackPageId;
+  if (anchor.kind === "text-range" || anchor.kind === "block" || anchor.kind === "page") {
+    return anchor.pageId;
+  }
+  if (anchor.kind === "span-pair") {
+    return anchor.start.pageId;
+  }
+  return fallbackPageId;
+}
+
+function resolveAnchoredPointPlacement(
+  item: {
+    space: "page" | "world";
+    pageId?: string;
+    x: number;
+    y: number;
+    anchor?: AnchorRef;
+  },
+  framesById: Map<string, PageFrame>,
+  layoutCtx?: BlockLayoutContext,
+): { visible: boolean; x: number; y: number; resolvedPageId?: string } {
+  const fallbackFrame =
+    item.space === "page" && item.pageId ? framesById.get(item.pageId) : undefined;
+  const fallbackWorld = {
+    x: (fallbackFrame?.x ?? 0) + item.x,
+    y: (fallbackFrame?.y ?? 0) + item.y,
+  };
+
+  if (!layoutCtx || !item.anchor) {
+    return { visible: true, ...fallbackWorld, resolvedPageId: item.pageId };
+  }
+
+  const anchorPageId = getAnchorPageId(item.anchor, item.pageId);
+  const anchorFrame = anchorPageId ? framesById.get(anchorPageId) : undefined;
+  const fallbackLocal =
+    item.space === "page"
+      ? { x: item.x, y: item.y }
+      : {
+          x: item.x - (anchorFrame?.x ?? 0),
+          y: item.y - (anchorFrame?.y ?? 0),
+        };
+
+  const resolved = resolvePointAnchor(
+    item.anchor,
+    item.pageId ?? anchorPageId,
+    fallbackLocal,
+    layoutCtx,
+  );
+
+  if (!resolved.visible) {
+    if (item.space === "page") {
+      return {
+        visible: false,
+        ...fallbackWorld,
+        resolvedPageId: resolved.pageId ?? anchorPageId,
+      };
+    }
+    return { visible: true, ...fallbackWorld, resolvedPageId: undefined };
+  }
+
+  const resFrame = resolved.pageId ? framesById.get(resolved.pageId) : anchorFrame;
+  return {
+    visible: true,
+    x: (resFrame?.x ?? 0) + resolved.x,
+    y: (resFrame?.y ?? 0) + resolved.y,
+    resolvedPageId: resolved.pageId ?? anchorPageId,
+  };
+}
+
 function getStickyWorldBox(
   s: StickyNote,
   framesById: Map<string, PageFrame>,
   layoutCtx?: BlockLayoutContext,
 ): { x: number; y: number; width: number; height: number } | null {
   const h = s.folded ? 32 : s.height;
-  if (layoutCtx && s.anchor) {
-    const resolved = resolvePointAnchor(s.anchor, s.pageId, { x: s.x, y: s.y }, layoutCtx);
-    if (!resolved.visible) return null;
-    const f = resolved.pageId ? framesById.get(resolved.pageId) : undefined;
-    return {
-      x: (f?.x ?? 0) + resolved.x,
-      y: (f?.y ?? 0) + resolved.y,
-      width: s.width,
-      height: h,
-    };
-  }
-  if (s.space === "page" && s.pageId) {
-    const f = framesById.get(s.pageId);
-    if (f) {
-      return { x: f.x + s.x, y: f.y + s.y, width: s.width, height: h };
-    }
-  }
-  return { x: s.x, y: s.y, width: s.width, height: h };
+  const placed = resolveAnchoredPointPlacement(s, framesById, layoutCtx);
+  if (!placed.visible) return null;
+  return { x: placed.x, y: placed.y, width: s.width, height: h };
 }
 
 function getStrokeWorldPoints(
@@ -1160,26 +1216,34 @@ async function renderBlockListToPdf(
           const colW = (availW - gap * (colCount - 1)) / colCount;
           const startY = ctx.cursorY;
           const startPage = ctx.page;
+          const startPaperBottom = ctx.paperBottom;
+          const startPageIdx = ctx.outDoc.getPages().indexOf(startPage);
+          let furthestPage = startPage;
+          let furthestPageIdx = startPageIdx;
           let minEndY = startY;
-          let endPage = startPage;
+          let endPaperBottom = startPaperBottom;
           for (let c = 0; c < colCount; c++) {
             ctx.page = startPage;
             ctx.cursorY = startY;
+            ctx.paperBottom = startPaperBottom;
             await renderBlockListToPdf(
               ctx,
               block.columns[c]!,
               leftX + c * (colW + gap),
               colW,
             );
-            if (ctx.page === startPage && ctx.cursorY < minEndY) {
+            const endPageIdx = ctx.outDoc.getPages().indexOf(ctx.page);
+            if (endPageIdx > furthestPageIdx) {
+              furthestPage = ctx.page;
+              furthestPageIdx = endPageIdx;
               minEndY = ctx.cursorY;
-            }
-            if (ctx.page !== startPage) {
-              endPage = ctx.page;
+              endPaperBottom = ctx.paperBottom;
+            } else if (endPageIdx === furthestPageIdx && ctx.cursorY < minEndY) {
               minEndY = ctx.cursorY;
             }
           }
-          ctx.page = endPage;
+          ctx.page = furthestPage;
+          ctx.paperBottom = endPaperBottom;
           ctx.cursorY = minEndY - 4 * s;
         }
         break;
@@ -1228,7 +1292,8 @@ async function renderBlockListToPdf(
           const maxLines = Math.max(1, ...wrappedCells.map((lines) => lines.length));
           const rowH = maxLines * lineH + cellPad * 1.6;
           ctx.ensureSpace(rowH + 2 * s);
-          const rowBottom = ctx.cursorY - rowH + lineH * 0.7;
+          const rowTop = ctx.cursorY + lineH * 0.7;
+          const rowBottom = rowTop - rowH;
 
           if (row.isHeader) {
             ctx.page.drawRectangle({
@@ -1276,7 +1341,7 @@ async function renderBlockListToPdf(
               cy -= lineH;
             }
           }
-          ctx.cursorY = rowBottom - 2 * s;
+          ctx.cursorY = rowBottom - lineH * 0.7;
         }
         ctx.cursorY -= 8 * s;
         break;
@@ -1287,50 +1352,73 @@ async function renderBlockListToPdf(
         const lineH = 12 * s;
         const padX = 10 * s;
         const padY = 8 * s;
-        const codeLines = wrapCodeLines(block.code, ctx.monoFont, fontSize, Math.max(80, availW - padX * 2));
+        const codeLines = wrapCodeLines(
+          block.code,
+          ctx.monoFont,
+          fontSize,
+          Math.max(80, availW - padX * 2),
+        );
         const headerLabel = [block.language, block.caption].filter(Boolean).join(" -- ");
-        const totalLines = Math.min(codeLines.length, 48);
-        const boxH = totalLines * lineH + padY * 2 + (headerLabel ? 14 * s : 0);
-        ctx.ensureSpace(Math.min(boxH, 120 * s));
-        const boxBottom = Math.max(ctx.paperBottom + 20 * s, ctx.cursorY + 6 * s - boxH);
-        const drawH = ctx.cursorY + 6 * s - boxBottom;
+        const minBottomMargin = 26 * s;
 
-        ctx.page.drawRectangle({
-          x: leftX,
-          y: boxBottom,
-          width: availW,
-          height: drawH,
-          color: rgb(0.955, 0.949, 0.937),
-          borderColor: rgb(0.83, 0.81, 0.77),
-          borderWidth: 0.65,
-        });
+        let lineIdx = 0;
+        let isFirstSlice = true;
+        while (lineIdx < codeLines.length || isFirstSlice) {
+          const headerH = isFirstSlice && headerLabel ? 14 * s : 0;
+          const minNeeded = padY * 2 + headerH + lineH;
+          ctx.ensureSpace(minNeeded);
 
-        let cy = ctx.cursorY - 2 * s;
-        if (headerLabel) {
-          ctx.page.drawText(toWinAnsiSafe(headerLabel), {
-            x: leftX + padX,
-            y: cy,
-            size: 8 * s,
-            font: ctx.boldFont,
-            color: rgb(0.42, 0.4, 0.37),
+          const boxTop = ctx.cursorY + 6 * s;
+          const availSliceH = Math.max(minNeeded, boxTop - (ctx.paperBottom + minBottomMargin));
+          const maxLinesFit = Math.max(
+            1,
+            Math.floor((availSliceH - padY * 2 - headerH) / lineH),
+          );
+          const remaining = Math.max(0, codeLines.length - lineIdx);
+          const sliceCount = remaining === 0 ? 0 : Math.min(remaining, maxLinesFit);
+          const sliceH = sliceCount * lineH + padY * 2 + headerH;
+          const boxBottom = boxTop - sliceH;
+
+          ctx.page.drawRectangle({
+            x: leftX,
+            y: boxBottom,
+            width: availW,
+            height: sliceH,
+            color: rgb(0.955, 0.949, 0.937),
+            borderColor: rgb(0.83, 0.81, 0.77),
+            borderWidth: 0.65,
           });
-          cy -= 14 * s;
-        }
 
-        for (const cl of codeLines) {
-          if (cy < boxBottom + 4 * s) break;
-          if (cl) {
-            ctx.page.drawText(cl, {
+          let cy = ctx.cursorY - 2 * s;
+          if (isFirstSlice && headerLabel) {
+            ctx.page.drawText(toWinAnsiSafe(headerLabel), {
               x: leftX + padX,
               y: cy,
-              size: fontSize,
-              font: ctx.monoFont,
-              color: rgb(0.16, 0.15, 0.14),
+              size: 8 * s,
+              font: ctx.boldFont,
+              color: rgb(0.42, 0.4, 0.37),
             });
+            cy -= 14 * s;
           }
-          cy -= lineH;
+
+          for (let i = 0; i < sliceCount; i++) {
+            const cl = codeLines[lineIdx + i]!;
+            if (cl) {
+              ctx.page.drawText(cl, {
+                x: leftX + padX,
+                y: cy,
+                size: fontSize,
+                font: ctx.monoFont,
+                color: rgb(0.16, 0.15, 0.14),
+              });
+            }
+            cy -= lineH;
+          }
+
+          lineIdx += sliceCount;
+          isFirstSlice = false;
+          ctx.cursorY = boxBottom - 10 * s;
         }
-        ctx.cursorY = boxBottom - 10 * s;
         break;
       }
 
@@ -1664,17 +1752,14 @@ export async function exportDocumentToPdf(
 
       // Collect stickies & strokes belonging to this page (resolved via AnchorResolver)
       const pageStickies = allStickies.filter((s) => {
-        const box = getStickyWorldBox(s, framesById, effectiveLayoutCtx);
-        if (!box) return false;
-        if (s.anchor) {
-          const resolved = resolvePointAnchor(s.anchor, s.pageId, { x: s.x, y: s.y }, effectiveLayoutCtx);
-          if (!resolved.visible) return false;
-          if (resolved.pageId) return resolved.pageId === frame.id;
-        }
+        const placed = resolveAnchoredPointPlacement(s, framesById, effectiveLayoutCtx);
+        if (!placed.visible) return false;
+        if (s.anchor && placed.resolvedPageId) return placed.resolvedPageId === frame.id;
         if (s.pageId === frame.id) return true;
         if (s.anchors?.some((a) => a.pageId === frame.id)) return true;
         if (s.space === "world") {
-          const midY = box.y + box.height / 2;
+          const h = s.folded ? 32 : s.height;
+          const midY = placed.y + h / 2;
           return midY >= frame.y - 40 && midY <= frame.y + frame.height + 40;
         }
         return false;
@@ -1754,7 +1839,8 @@ export async function exportDocumentToPdf(
       const paperW = frame.width * scale;
       const paperH = frame.height * scale;
 
-      let overflowPages: PDFPage[] = [];
+      const overflowPages: PDFPage[] = [];
+      const pageChain: PDFPage[] = [pdfPage];
 
       // 1. Render base document content
       if (srcPdfDoc && pageIdx < srcPdfDoc.getPageCount()) {
@@ -1807,6 +1893,14 @@ export async function exportDocumentToPdf(
             embeddedImages,
             ensureSpace: (neededPt: number) => {
               if (blockCtx.cursorY - neededPt < blockCtx.paperBottom + 26 * scale) {
+                const currIdx = pageChain.indexOf(blockCtx.page);
+                if (currIdx !== -1 && currIdx + 1 < pageChain.length) {
+                  blockCtx.page = pageChain[currIdx + 1]!;
+                  blockCtx.paperLeft = paperLeft;
+                  blockCtx.paperBottom = 0;
+                  blockCtx.cursorY = paperH - 46 * scale;
+                  return;
+                }
                 const contPage = outDoc.addPage([pdfW, paperH]);
                 if (hasExpandedMargins) {
                   contPage.drawRectangle({
@@ -1827,6 +1921,7 @@ export async function exportDocumentToPdf(
                   borderWidth: 0.75,
                 });
                 overflowPages.push(contPage);
+                pageChain.push(contPage);
                 blockCtx.page = contPage;
                 blockCtx.paperLeft = paperLeft;
                 blockCtx.paperBottom = 0;
@@ -1932,9 +2027,20 @@ export async function exportDocumentToPdf(
         if (!resolved.visible) continue;
         const c = parseHexToRgb01(hl.color, { r: 0.96, g: 0.84, b: 0.36 });
         for (const r of resolved.rects) {
-          pdfPage.drawRectangle({
+          let targetPage = pdfPage;
+          let targetY = toPdfY(frame.y + r.y + r.height);
+          if (r.y > frame.height && overflowPages.length > 0) {
+            const overflowIdx = Math.min(
+              overflowPages.length - 1,
+              Math.floor((r.y - frame.height) / frame.height),
+            );
+            targetPage = overflowPages[overflowIdx]!;
+            const localOverflowY = r.y - (overflowIdx + 1) * frame.height;
+            targetY = paperH - (localOverflowY + r.height) * scale;
+          }
+          targetPage.drawRectangle({
             x: toPdfX(frame.x + r.x),
-            y: toPdfY(frame.y + r.y + r.height),
+            y: targetY,
             width: r.width * scale,
             height: r.height * scale,
             color: rgb(c.r, c.g, c.b),
@@ -1965,38 +2071,34 @@ export async function exportDocumentToPdf(
       // 5. Render freeform Text Boxes (typed or pen-to-text notes placed anywhere on page or margin)
       const pageTextBoxes = (bundle.textBoxes ?? []).filter((tb) => {
         if (!tb.text.trim()) return false;
-        const resolved = resolvePointAnchor(
-          tb.anchor,
-          tb.pageId,
-          { x: tb.x, y: tb.y },
-          effectiveLayoutCtx,
-        );
-        if (!resolved.visible) return false;
-        if (tb.anchor && resolved.pageId) return resolved.pageId === frame.id;
+        const placed = resolveAnchoredPointPlacement(tb, framesById, effectiveLayoutCtx);
+        if (!placed.visible) return false;
+        if (tb.anchor && placed.resolvedPageId) return placed.resolvedPageId === frame.id;
         if (tb.space === "page") return tb.pageId === frame.id;
-        return tb.y >= frame.y - 40 && tb.y <= frame.y + frame.height + 40;
+        return placed.y >= frame.y - 40 && placed.y <= frame.y + frame.height + 40;
       });
       for (const tb of pageTextBoxes) {
-        const resolved = resolvePointAnchor(
-          tb.anchor,
-          tb.pageId,
-          { x: tb.x, y: tb.y },
-          effectiveLayoutCtx,
-        );
-        const ownerId = resolved.pageId ?? tb.pageId;
-        const owner =
-          (tb.space === "page" || Boolean(tb.anchor)) && ownerId
-            ? framesById.get(ownerId)
-            : undefined;
-        const wx = (owner?.x ?? 0) + resolved.x;
-        const wy = (owner?.y ?? 0) + resolved.y;
+        const placed = resolveAnchoredPointPlacement(tb, framesById, effectiveLayoutCtx);
+        if (!placed.visible) continue;
+        const wx = placed.x;
+        const wy = placed.y;
         const tc = parseHexToRgb01(tb.color, { r: 0.12, g: 0.14, b: 0.16 });
         const fSize = Math.max(9, tb.fontSize * 0.85 * scale);
         const lines = wrapTextToLines(tb.text, bodyFont, fSize, Math.max(80, tb.width * scale));
+        let targetPage = pdfPage;
         let cursorY = toPdfY(wy + tb.fontSize);
+        if (wy > frame.y + frame.height && overflowPages.length > 0) {
+          const overflowIdx = Math.min(
+            overflowPages.length - 1,
+            Math.floor((wy - (frame.y + frame.height)) / frame.height),
+          );
+          targetPage = overflowPages[overflowIdx]!;
+          const localOverflowY = wy - (frame.y + (overflowIdx + 1) * frame.height);
+          cursorY = paperH - (localOverflowY + tb.fontSize) * scale;
+        }
         for (const line of lines) {
           if (line) {
-            pdfPage.drawText(line, {
+            targetPage.drawText(line, {
               x: toPdfX(wx + 4),
               y: cursorY,
               size: fSize,
@@ -2007,7 +2109,6 @@ export async function exportDocumentToPdf(
           cursorY -= fSize * 1.38;
         }
       }
-      void overflowPages;
     }
   }
 

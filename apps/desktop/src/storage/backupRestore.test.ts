@@ -307,4 +307,27 @@ describe("100% Full Backup & Import Restore", () => {
     expect(restoredLegacy.blockDoc).toBeUndefined();
     expect(restoredLegacy.snapshotHtml).toBe("<html><body><p>Legacy</p></body></html>");
   });
+
+  it("ignores malformed array blockDoc values during backup deserialization", () => {
+    const malformed = {
+      meta: {
+        id: "bad-blockdoc-1",
+        title: "Malformed BlockDoc",
+        source: "web" as const,
+        pageCount: 1,
+        tags: [],
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      },
+      frames: [],
+      strokes: [],
+      highlights: [],
+      callouts: [],
+      stickies: [],
+      blockDoc: [] as unknown as NonNullable<StoredDocumentBundle["blockDoc"]>,
+    };
+
+    const restored = deserializeBundleFromBackup(malformed);
+    expect(restored.blockDoc).toBeUndefined();
+  });
 });

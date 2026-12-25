@@ -41,7 +41,6 @@ export interface BlockDocumentViewProps {
 
 const TAP_MAX_TRAVEL_PX = 6;
 const HTTP_URL_RE = /^https?:\/\//i;
-const MAILTO_URL_RE = /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i;
 
 function isSafeHttpUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -55,8 +54,7 @@ function isSafeHttpUrl(url: string): boolean {
 }
 
 function isSafeExternalUrl(url: string): boolean {
-  const trimmed = url.trim();
-  return isSafeHttpUrl(trimmed) || MAILTO_URL_RE.test(trimmed);
+  return isSafeHttpUrl(url);
 }
 
 function sanitizeSvgMarkup(rawSvg: string): string {

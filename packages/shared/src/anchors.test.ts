@@ -967,4 +967,129 @@ describe("AnchorResolver", () => {
       y2: 608, // p1.y (200) + 408
     });
   });
+
+  it("preserves non-zero tipOffsetX/tipOffsetY for cross-page and world-space span-pair arrows", () => {
+    const p1: PageFrame = {
+      id: "p1",
+      index: 0,
+      x: 100,
+      y: 0,
+      width: 794,
+      height: 1000,
+      locked: true,
+      contentKind: "block-ir",
+    };
+    const p2: PageFrame = {
+      id: "p2",
+      index: 1,
+      x: 100,
+      y: 1048,
+      width: 794,
+      height: 1000,
+      locked: true,
+      contentKind: "block-ir",
+    };
+    let word2Y = 200;
+    const dynamicFrames = new Map<string, PageFrame>([
+      [p1.id, p1],
+      [p2.id, p2],
+    ]);
+    const ctx: BlockLayoutContext = {
+      framesById: dynamicFrames,
+      getBlockBox: (pid, bid) => {
+        if (pid === "p1" && bid === "b1") return { x: 64, y: 120, width: 660, height: 40, visible: true };
+        if (pid === "p2" && bid === "b2") return { x: 64, y: word2Y, width: 660, height: 40, visible: true };
+        return null;
+      },
+      getTextRangeRects: (pid, bid) => {
+        if (pid === "p1" && bid === "b1") return [{ x: 250, y: 120, width: 72, height: 18 }];
+        if (pid === "p2" && bid === "b2") return [{ x: 180, y: word2Y, width: 120, height: 18 }];
+        return null;
+      },
+    };
+
+    // Cross-page arrow: starts on p1 (page-space), ends inside word on p2 with tipOffset (45, -8)
+    const crossPageTextArrow: InkStroke = InkStrokeSchema.parse({
+      id: "s-cross-tr-arrow",
+      space: "page",
+      pageId: "p1",
+      tool: "fine-pen",
+      color: "#B84430",
+      size: 2.5,
+      opacity: 0.92,
+      points: [
+        { x: 290, y: 130, pressure: 0.5, tiltX: 0, tiltY: 0, t: 0 },
+        { x: 225, y: 1258, pressure: 0.5, tiltX: 0, tiltY: 0, t: 20 },
+      ],
+      snappedShape: { kind: "arrow", x1: 290, y1: 130, x2: 225, y2: 1258 },
+      anchor: {
+        kind: "span-pair",
+        layoutMode: "arrow",
+        start: {
+          kind: "text-range",
+          pageId: "p1",
+          blockId: "b1",
+          charStart: 0,
+          charEnd: 9,
+          exactText: "timelines",
+          commitOriginX: 250,
+          commitOriginY: 138,
+          tipOffsetX: 40,
+          tipOffsetY: -8,
+        },
+        end: {
+          kind: "text-range",
+          pageId: "p2",
+          blockId: "b2",
+          charStart: 0,
+          charEnd: 11,
+          exactText: "forecasting",
+          commitOriginX: 180,
+          commitOriginY: 218,
+          tipOffsetX: 45,
+          tipOffsetY: -8,
+        },
+      },
+      createdAt: "2026-12-25T00:00:00Z",
+    });
+
+    // Initial resolution: end tip = p2.x (100) + 180 + 45 = 325, p2.y (1048) + 218 - 8 = 1258
+    const initialCross = resolveStrokeTransform(crossPageTextArrow, ctx);
+    expect(initialCross.snappedShapeOverride).toEqual({
+      kind: "arrow",
+      x1: 390,
+      y1: 130,
+      x2: 325,
+      y2: 1258,
+    });
+
+    // After p2 shifts down (+150) and b2 shifts down (+30):
+    dynamicFrames.set("p2", { ...p2, x: 160, y: 1198 });
+    word2Y = 230;
+    const shiftedCross = resolveStrokeTransform(crossPageTextArrow, ctx);
+    expect(shiftedCross.snappedShapeOverride).toEqual({
+      kind: "arrow",
+      x1: 390,
+      y1: 130,
+      x2: 385, // 160 + 180 + 45
+      y2: 1438, // 1198 + (230 + 18) - 8
+    });
+
+    // World-space arrow (started outside page frame, targeting two text-range endpoints)
+    const worldTextArrow: InkStroke = {
+      ...crossPageTextArrow,
+      id: "s-world-tr-arrow",
+      space: "world",
+      pageId: undefined,
+      snappedShape: { kind: "arrow", x1: 390, y1: 130, x2: 325, y2: 1258 },
+    };
+    const worldRes = resolveStrokeTransform(worldTextArrow, ctx);
+    expect(worldRes.snappedShapeOverride).toEqual({
+      kind: "arrow",
+      x1: 390, // p1.x (100) + 250 + 40
+      y1: 130, // p1.y (0) + 138 - 8
+      x2: 385, // p2.x (160) + 180 + 45
+      y2: 1438, // p2.y (1198) + 248 - 8
+    });
+  });
 });

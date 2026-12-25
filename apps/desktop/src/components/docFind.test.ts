@@ -192,4 +192,87 @@ describe("searchBlockDocument", () => {
       insideInactiveTab: false,
     });
   });
+
+  it("walks nested blocks inside footnotes recursively and searches tab labels with active-tab status", () => {
+    const doc = makeSearchDoc();
+    doc.footnotes.fnNested = [
+      {
+        id: "fn-quote",
+        type: "blockquote",
+        children: [
+          {
+            id: "fn-quote-p",
+            type: "paragraph",
+            inlines: [{ type: "text", text: "Nested footnote quote match." }],
+          },
+        ],
+      },
+      {
+        id: "fn-list",
+        type: "list",
+        ordered: false,
+        items: [
+          {
+            id: "fn-li-1",
+            inlines: [{ type: "text", text: "List item" }],
+            children: [
+              {
+                id: "fn-li-nested-callout",
+                type: "callout",
+                tone: "note",
+                children: [
+                  {
+                    id: "fn-callout-p",
+                    type: "paragraph",
+                    inlines: [{ type: "text", text: "Nested footnote callout match." }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "fn-disc",
+        type: "disclosure",
+        variant: "details",
+        defaultOpen: false,
+        summary: [{ type: "text", text: "Footnote details" }],
+        children: [
+          {
+            id: "fn-disc-p",
+            type: "paragraph",
+            inlines: [{ type: "text", text: "Nested footnote disclosure match." }],
+          },
+        ],
+      },
+    ];
+
+    const fnMatches = searchBlockDocument(doc, "match");
+    const byBlock = new Map(fnMatches.map((m) => [m.blockId, m]));
+    expect(byBlock.get("fn-quote-p")).toMatchObject({
+      insideHiddenDisclosure: false,
+      insideInactiveTab: false,
+    });
+    expect(byBlock.get("fn-callout-p")).toMatchObject({
+      insideHiddenDisclosure: false,
+      insideInactiveTab: false,
+    });
+    expect(byBlock.get("fn-disc-p")).toMatchObject({
+      insideHiddenDisclosure: true,
+      insideInactiveTab: false,
+    });
+
+    // Tab labels are searchable and report whether their tab is inactive
+    const activeLabelMatches = searchBlockDocument(doc, "Summary");
+    expect(activeLabelMatches.some((m) => m.blockId === "b-tabs" && !m.insideInactiveTab)).toBe(true);
+
+    const inactiveLabelMatches = searchBlockDocument(doc, "Details");
+    expect(inactiveLabelMatches.some((m) => m.blockId === "b-tabs" && m.insideInactiveTab)).toBe(true);
+
+    const overriddenLabelMatches = searchBlockDocument(doc, "Details", {
+      activeTabs: { "b-tabs": "tab-details" },
+    });
+    expect(overriddenLabelMatches.some((m) => m.blockId === "b-tabs" && !m.insideInactiveTab)).toBe(true);
+  });
 });

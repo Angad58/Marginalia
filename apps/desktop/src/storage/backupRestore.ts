@@ -124,7 +124,9 @@ export function deserializeBundleFromBackup(
         : undefined,
     snapshotHtml: typeof serialized.snapshotHtml === "string" ? serialized.snapshotHtml : undefined,
     blockDoc:
-      serialized.blockDoc && typeof serialized.blockDoc === "object"
+      serialized.blockDoc &&
+      typeof serialized.blockDoc === "object" &&
+      !Array.isArray(serialized.blockDoc)
         ? serialized.blockDoc
         : undefined,
   };

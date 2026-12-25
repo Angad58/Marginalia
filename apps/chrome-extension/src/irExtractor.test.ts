@@ -471,4 +471,172 @@ describe("irExtractor — Marginalia Document IR v1", () => {
       expect(firstItem?.children.some((c) => c.type === "list")).toBe(true);
     }
   });
+
+  it("promotes <p><svg>...</svg></p> diagrams to svg-figure blocks and resolves/clears inline style var(--...) overrides", async () => {
+    document.body.innerHTML = `
+      <main>
+        <article>
+          <h1>Diagram Article</h1>
+          <p>
+            <svg id="p-diagram" width="240" height="140" viewBox="0 0 240 140" aria-label="Architecture diagram">
+              <defs>
+                <linearGradient id="g">
+                  <stop offset="0%" style="stop-color: var(--stop-c)" />
+                </linearGradient>
+                <filter id="f">
+                  <feFlood style="flood-color: var(--flood-c)" />
+                </filter>
+              </defs>
+              <rect id="rect-resolved" x="10" y="10" width="100" height="60" fill="var(--brand-fill)" style="fill: var(--brand-fill); stroke: var(--brand-stroke)" />
+              <path id="path-unresolved" d="M0 0 L50 50" style="fill: var(--missing-fill); color: var(--missing-color)" />
+            </svg>
+          </p>
+        </article>
+      </main>
+    `;
+
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    const spy = (el: Element, pseudoElt?: string | null) => {
+      const base = origGetComputedStyle(el, pseudoElt);
+      if (el.id === "rect-resolved") {
+        return new Proxy(base, {
+          get(target, prop, receiver) {
+            if (prop === "getPropertyValue") {
+              return (name: string) => {
+                if (name === "fill") return "rgb(17, 85, 204)";
+                if (name === "stroke") return "rgb(10, 20, 30)";
+                return target.getPropertyValue(name);
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      }
+      return base;
+    };
+    window.getComputedStyle = spy as typeof window.getComputedStyle;
+
+    try {
+      const doc = await extractBlockDocument(document, window);
+      const parsed = MarginaliaBlockDocumentSchema.parse(doc);
+
+      const svgFig = parsed.blocks.find((b) => b.type === "svg-figure");
+      expect(svgFig?.type).toBe("svg-figure");
+      if (svgFig?.type === "svg-figure") {
+        expect(svgFig.fallbackText).toBe("Architecture diagram");
+        expect(svgFig.viewBox).toBe("0 0 240 140");
+        // Resolved inline style vars updated so style="fill: var(--...)" no longer overrides fill/stroke
+        expect(svgFig.svgMarkup).toContain("rgb(17, 85, 204)");
+        expect(svgFig.svgMarkup).toContain("rgb(10, 20, 30)");
+        expect(svgFig.svgMarkup).not.toContain("var(--brand-fill)");
+        expect(svgFig.svgMarkup).not.toContain("var(--brand-stroke)");
+        // Unresolved vars removed/fallback-normalized from inline style
+        expect(svgFig.svgMarkup).not.toContain("var(--missing-fill)");
+        expect(svgFig.svgMarkup).not.toContain("var(--missing-color)");
+        expect(svgFig.svgMarkup).not.toContain("var(--stop-c)");
+        expect(svgFig.svgMarkup).not.toContain("var(--flood-c)");
+        expect(svgFig.svgMarkup).toContain("currentColor");
+      }
+    } finally {
+      window.getComputedStyle = origGetComputedStyle;
+    }
+  });
+
+  it("does not degrade activeRoot with 0x0 bounding rect to raw-fragment when child prose has non-zero rects", async () => {
+    document.body.innerHTML = `
+      <h1>Zero-Rect Body Title</h1>
+      <p id="p1">First paragraph with rendered geometry even though body rect is zero.</p>
+      <p id="p2">Second paragraph with rendered geometry.</p>
+    `;
+
+    // body keeps default 0x0 rect, while child <p> and <h1> have non-zero layout rects
+    mockRect(document.body, { left: 0, top: 0, width: 0, height: 0 });
+    mockRect(document.querySelector("h1")!, { left: 20, top: 20, width: 600, height: 40 });
+    mockRect(document.getElementById("p1")!, { left: 20, top: 70, width: 600, height: 24 });
+    mockRect(document.getElementById("p2")!, { left: 20, top: 100, width: 600, height: 24 });
+
+    const doc = await extractBlockDocument(document, window);
+    const parsed = MarginaliaBlockDocumentSchema.parse(doc);
+
+    expect(parsed.blocks.some((b) => b.type === "raw-fragment")).toBe(false);
+    expect(parsed.blocks.some((b) => b.type === "heading")).toBe(true);
+    const paragraphs = parsed.blocks.filter((b) => b.type === "paragraph");
+    expect(paragraphs).toHaveLength(2);
+    expect(extractDocumentPlainText(parsed)).toContain("First paragraph with rendered geometry");
+  });
+
+  it("preserves direct semantic disclosure panels (ul, ol, blockquote, pre, table) instead of flattening childNodes", async () => {
+    document.body.innerHTML = `
+      <main>
+        <article>
+          <h1>Semantic Disclosure Panels</h1>
+          <div>
+            <button aria-expanded="false">Show checklist</button>
+            <ul hidden>
+              <li>Item alpha</li>
+              <li>Item beta</li>
+            </ul>
+          </div>
+          <div>
+            <button aria-expanded="false">Show quote</button>
+            <blockquote style="display: none"><p>Quoted wisdom inside disclosure.</p></blockquote>
+          </div>
+          <div>
+            <button aria-expanded="false">Show snippet</button>
+            <pre hidden><code class="language-ts">const n = 42;</code></pre>
+          </div>
+          <div>
+            <button aria-expanded="false">Show table</button>
+            <table hidden>
+              <thead><tr><th>Key</th><th>Val</th></tr></thead>
+              <tbody><tr><td>A</td><td>1</td></tr></tbody>
+            </table>
+          </div>
+        </article>
+      </main>
+    `;
+
+    const doc = await extractBlockDocument(document, window);
+    const parsed = MarginaliaBlockDocumentSchema.parse(doc);
+    const disclosures = parsed.blocks.filter(
+      (b): b is Extract<Block, { type: "disclosure" }> => b.type === "disclosure",
+    );
+
+    expect(disclosures).toHaveLength(4);
+    expect(disclosures[0]!.children[0]?.type).toBe("list");
+    expect(disclosures[1]!.children[0]?.type).toBe("blockquote");
+    expect(disclosures[2]!.children[0]?.type).toBe("code");
+    expect(disclosures[3]!.children[0]?.type).toBe("table");
+  });
+
+  it("excludes headings inside harvested footnotes from document outline", async () => {
+    document.body.innerHTML = `
+      <main>
+        <article>
+          <h1>Main Article Heading</h1>
+          <p>Body claim with note<a href="#fn-1" role="doc-noteref">1</a>.</p>
+          <h2>Main Section Heading</h2>
+          <p>More prose.</p>
+          <section class="footnotes">
+            <ol>
+              <li id="fn-1">
+                <h3>Footnote Subheading Should Not Be In Outline</h3>
+                <p>Footnote detail text.</p>
+              </li>
+            </ol>
+          </section>
+        </article>
+      </main>
+    `;
+
+    const doc = await extractBlockDocument(document, window);
+    const parsed = MarginaliaBlockDocumentSchema.parse(doc);
+
+    expect(parsed.footnotes["fn-1"]).toBeDefined();
+    expect(parsed.footnotes["fn-1"]!.some((b) => b.type === "heading")).toBe(true);
+    const outlineLabels = parsed.outline.map((o) => o.label);
+    expect(outlineLabels).toContain("Main Article Heading");
+    expect(outlineLabels).toContain("Main Section Heading");
+    expect(outlineLabels).not.toContain("Footnote Subheading Should Not Be In Outline");
+  });
 });

@@ -277,7 +277,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     return localRegistryRef.current;
   }, [blockLayoutRegistryRef]);
   const [layoutVersion, setLayoutVersion] = useState(0);
-  const suppressNextHandClickRef = useRef(false);
+  const suppressNextHandClickUntilRef = useRef(0);
 
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -352,6 +352,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     exactText?: string;
     contextBefore?: string;
     contextAfter?: string;
+    blockId?: string;
+    charStart?: number;
+    charEnd?: number;
+    commitOriginX?: number;
+    commitOriginY?: number;
+    refSpanWidth?: number;
+    anchorExactText?: string;
   } | null>(null);
 
   // Canvas annotation selection (Select tool V -> click marks/strokes/arrows -> Delete or Add a note)
@@ -1499,6 +1506,29 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       }
       if (hoverLinkTarget && hoverLinkTarget.pageId === hitPage.id && hoverLinkTarget.rects[0]) {
         const r = hoverLinkTarget.rects[0];
+        const textAnchor: TextRangeAnchor | undefined =
+          hitPage.contentKind === "block-ir" &&
+          typeof hoverLinkTarget.blockId === "string" &&
+          typeof hoverLinkTarget.charStart === "number" &&
+          typeof hoverLinkTarget.charEnd === "number" &&
+          typeof hoverLinkTarget.commitOriginX === "number" &&
+          typeof hoverLinkTarget.commitOriginY === "number"
+            ? {
+                kind: "text-range",
+                pageId: hitPage.id,
+                blockId: hoverLinkTarget.blockId,
+                charStart: hoverLinkTarget.charStart,
+                charEnd: hoverLinkTarget.charEnd,
+                exactText:
+                  hoverLinkTarget.anchorExactText || hoverLinkTarget.exactText || "Linked line",
+                contextBefore: hoverLinkTarget.contextBefore || "",
+                contextAfter: hoverLinkTarget.contextAfter || "",
+                baselineOffsetY: 0,
+                commitOriginX: hoverLinkTarget.commitOriginX,
+                commitOriginY: hoverLinkTarget.commitOriginY,
+                refSpanWidth: hoverLinkTarget.refSpanWidth,
+              }
+            : undefined;
         const autoHl: TextHighlight = {
           id: makeId("hl"),
           pageId: hitPage.id,
@@ -1509,6 +1539,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           source: "mouse-highlight",
           linkedStrokeIds: [],
           color: "#F6D55C",
+          anchor: textAnchor,
           createdAt: new Date().toISOString(),
         };
         onLinkLineToSticky(
@@ -1710,17 +1741,57 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
               const lastW = lineWords[lineWords.length - 1]!;
               const minY = Math.min(...lineWords.map((w) => w.rect.y));
               const maxY = Math.max(...lineWords.map((w) => w.rect.y + w.rect.height));
+              const lineRects: Rect[] = [
+                {
+                  x: firstW.rect.x,
+                  y: minY,
+                  width: lastW.rect.x + lastW.rect.width - firstW.rect.x,
+                  height: maxY - minY,
+                },
+              ];
+              const exactText = lineWords.map((w) => w.text).join(" ");
+              let blockId: string | undefined;
+              let charStart: number | undefined;
+              let charEnd: number | undefined;
+              let commitOriginX: number | undefined;
+              let commitOriginY: number | undefined;
+              let refSpanWidth: number | undefined;
+              let anchorExactText: string | undefined;
+
+              if (hitPage.contentKind === "block-ir") {
+                const blockWords = lineWords.filter(isBlockWordSpan);
+                if (blockWords.length > 0) {
+                  const primaryBlockId = blockWords[0]!.blockId;
+                  const sameBlock = blockWords.filter((w) => w.blockId === primaryBlockId);
+                  blockId = primaryBlockId;
+                  charStart = Math.min(...sameBlock.map((w) => w.charStart));
+                  charEnd = Math.max(...sameBlock.map((w) => w.charEnd));
+                  anchorExactText = sameBlock.map((w) => w.text).join(" ").trim() || exactText;
+                  const liveRects = blockLayoutRegistry.getTextRangeRects(
+                    hitPage.id,
+                    primaryBlockId,
+                    charStart,
+                    charEnd,
+                    anchorExactText,
+                  );
+                  const firstRect = liveRects?.[0] ?? lineRects[0]!;
+                  commitOriginX = firstRect.x;
+                  commitOriginY = firstRect.y + firstRect.height;
+                  if (firstRect.width > 0) refSpanWidth = firstRect.width;
+                }
+              }
+
               setHoverLinkTarget({
                 pageId: hitPage.id,
-                rects: [
-                  {
-                    x: firstW.rect.x,
-                    y: minY,
-                    width: lastW.rect.x + lastW.rect.width - firstW.rect.x,
-                    height: maxY - minY,
-                  },
-                ],
-                exactText: lineWords.map((w) => w.text).join(" "),
+                rects: lineRects,
+                exactText,
+                blockId,
+                charStart,
+                charEnd,
+                commitOriginX,
+                commitOriginY,
+                refSpanWidth,
+                anchorExactText,
               });
             }
           } else {
@@ -1811,15 +1882,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         const rect = el?.getBoundingClientRect();
         const sx = rect ? e.clientX - rect.left : e.clientX;
         const sy = rect ? e.clientY - rect.top : e.clientY;
-        if (Math.hypot(sx - pan.startX, sy - pan.startY) < 6 && typeof document !== "undefined") {
+        const moved = Math.hypot(sx - pan.startX, sy - pan.startY);
+        if (moved >= 6) {
+          suppressNextHandClickUntilRef.current = performance.now() + 250;
+        } else if (typeof document !== "undefined") {
           const hitEl = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
           const discBtn = hitEl?.closest("[data-mg-disclosure-toggle]") as HTMLElement | null;
           const discId = discBtn?.getAttribute("data-mg-disclosure-toggle");
           if (discId) {
-            suppressNextHandClickRef.current = true;
-            window.setTimeout(() => {
-              suppressNextHandClickRef.current = false;
-            }, 0);
+            suppressNextHandClickUntilRef.current = performance.now() + 250;
             onToggleDisclosure?.(discId);
           } else {
             const tabBtn = hitEl?.closest("[data-mg-tab-btn]") as HTMLElement | null;
@@ -1827,10 +1898,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             if (tabAttr) {
               const sepIdx = tabAttr.indexOf(":");
               if (sepIdx > 0) {
-                suppressNextHandClickRef.current = true;
-                window.setTimeout(() => {
-                  suppressNextHandClickRef.current = false;
-                }, 0);
+                suppressNextHandClickUntilRef.current = performance.now() + 250;
                 onSelectTab?.(tabAttr.slice(0, sepIdx), tabAttr.slice(sepIdx + 1));
               }
             }
@@ -2002,6 +2070,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             commitOriginX: firstRect.x,
             commitOriginY: firstRect.y + firstRect.height,
             refSpanWidth: firstRect.width > 0 ? firstRect.width : undefined,
+            tipOffsetX: lx - firstRect.x,
+            tipOffsetY: ly - (firstRect.y + firstRect.height),
           };
         }
         return buildBlockAnchorForLocalPoint(targetFrame.id, lx, ly) ?? null;
@@ -2603,8 +2673,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       onPointerUp={finishPointer}
       onPointerCancel={finishPointer}
       onClickCapture={(e) => {
-        if (suppressNextHandClickRef.current) {
-          suppressNextHandClickRef.current = false;
+        if (performance.now() <= suppressNextHandClickUntilRef.current) {
+          suppressNextHandClickUntilRef.current = 0;
           e.stopPropagation();
           e.preventDefault();
         }

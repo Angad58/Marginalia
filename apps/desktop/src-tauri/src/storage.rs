@@ -1,7 +1,28 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn doc_lock(dir: &Path) -> Arc<Mutex<()>> {
+    static DOC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let map_mutex = DOC_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 64 {
+        map.retain(|_, w| w.strong_count() > 0);
+    }
+    let key: PathBuf = dir.components().collect();
+    if let Some(existing) = map.get(&key).and_then(|w| w.upgrade()) {
+        return existing;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    map.insert(key, Arc::downgrade(&lock));
+    lock
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -31,22 +52,34 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("bundle");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let seq = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
     {
         let mut file = File::create(&tmp_path)
             .map_err(|e| format!("Failed creating temp file {}: {e}", tmp_path.display()))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed writing temp file: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed fsync on temp file: {e}"))?;
+        if let Err(e) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed writing temp file: {e}"));
+        }
+        if let Err(e) = file.sync_all() {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed fsync on temp file: {e}"));
+        }
     }
 
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| format!("Failed replacing existing file: {e}"))?;
+    if let Err(e) = fs::remove_file(path) {
+        if e.kind() != ErrorKind::NotFound {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed replacing existing file: {e}"));
+        }
     }
-    fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Failed atomic rename to {}: {e}", path.display()))?;
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed atomic rename to {}: {e}", path.display()));
+    }
     Ok(())
 }
 
@@ -72,6 +105,8 @@ pub fn save_bundle(
     block_doc_json: Option<&str>,
 ) -> Result<(), String> {
     let dir = bundle_dir(library_dir, doc_id);
+    let doc_mutex = doc_lock(&dir);
+    let _guard = doc_mutex.lock().unwrap_or_else(|e| e.into_inner());
     let ann_dir = dir.join("annotations");
 
     write_atomic(&dir.join("meta.json"), meta_json.as_bytes())?;
@@ -120,6 +155,8 @@ pub fn load_bundle(
     device_id: &str,
 ) -> Result<LoadedBundle, String> {
     let dir = bundle_dir(library_dir, doc_id);
+    let doc_mutex = doc_lock(&dir);
+    let _guard = doc_mutex.lock().unwrap_or_else(|e| e.into_inner());
     let ann_dir = dir.join("annotations");
 
     let meta_json = fs::read_to_string(dir.join("meta.json"))
@@ -249,6 +286,64 @@ mod tests {
 
         let metas = list_document_metas(&tmp).expect("list should succeed");
         assert_eq!(metas.len(), 2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn concurrent_saves_to_same_doc_do_not_collide_or_corrupt() {
+        let tmp = std::env::temp_dir().join(format!(
+            "marginalia_concurrency_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let threads: Vec<_> = (0..8)
+            .map(|tid| {
+                let lib_dir = tmp.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..15 {
+                        let meta = format!(
+                            r#"{{"id":"shared-doc","title":"Writer {tid}-{iter}"}}"#
+                        );
+                        let strokes = format!(r#"[{{"id":"s-{tid}-{iter}"}}]"#);
+                        save_bundle(
+                            &lib_dir,
+                            "shared-doc",
+                            &meta,
+                            r#"[]"#,
+                            &strokes,
+                            r#"[]"#,
+                            r#"[]"#,
+                            r#"[]"#,
+                            Some(r#"[]"#),
+                            Some(r#"{"scale":1.0}"#),
+                            "pc",
+                            None,
+                            None,
+                            Some(r#"{"irVersion":1,"title":"Concurrent","blocks":[]}"#),
+                        )
+                        .expect("concurrent save_bundle must not fail");
+                    }
+                })
+            })
+            .collect();
+
+        for handle in threads {
+            handle.join().expect("worker thread panicked");
+        }
+
+        let loaded = load_bundle(&tmp, "shared-doc", "pc").expect("load after concurrent saves");
+        assert!(loaded.meta_json.contains("\"id\":\"shared-doc\""));
+        assert!(loaded.strokes_json.unwrap().contains("\"id\":\"s-"));
+        assert!(loaded.block_doc_json.unwrap().contains("\"irVersion\":1"));
+
+        // Ensure no leftover temporary files remain in the bundle directory
+        let doc_dir = bundle_dir(&tmp, "shared-doc");
+        for entry in fs::read_dir(&doc_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "leftover temp file: {name}");
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

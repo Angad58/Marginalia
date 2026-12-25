@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
+  BlockClipPayloadSchema,
   computeReadingWidthCamera,
   findAncestorRevealPath,
   findPageAtWorldPoint,
@@ -222,6 +223,17 @@ function safePdfFileName(title: string, suffix = ""): string {
     .trim()
     .slice(0, 72);
   return `${slug || "Marginalia-Document"}${suffix}.pdf`;
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 export function App() {
@@ -1509,6 +1521,15 @@ export function App() {
 
   const handleIncomingBlockClip = useCallback(
     (payload: BlockClipPayload) => {
+      const parsed = BlockClipPayloadSchema.safeParse(payload);
+      if (!parsed.success) {
+        console.error("Invalid incoming block-ir clip payload:", parsed.error);
+        setHandoffState(null);
+        setStatusHint("Could not load clipped article — invalid block payload");
+        window.setTimeout(() => setStatusHint(null), 3000);
+        return;
+      }
+      const validPayload = parsed.data;
       clipQueueRef.current = clipQueueRef.current.then(async () => {
         await flushCurrentDocumentNow();
 
@@ -1528,9 +1549,9 @@ export function App() {
         ];
         const nextMeta: DocumentMeta = {
           id: docId,
-          title: payload.title || payload.blockDoc.title || "Clipped Article",
+          title: validPayload.title || validPayload.blockDoc.title || "Clipped Article",
           source: "web",
-          sourceUrl: payload.sourceUrl,
+          sourceUrl: validPayload.sourceUrl,
           captureMode: "block-ir",
           pageCount: 1,
           tags: [],
@@ -1543,7 +1564,7 @@ export function App() {
           window.innerHeight,
           0.24,
         );
-        const initialUi = extractInitialBlockUiState(payload.blockDoc);
+        const initialUi = extractInitialBlockUiState(validPayload.blockDoc);
 
         const newBundle: StoredDocumentBundle = {
           meta: nextMeta,
@@ -1561,7 +1582,7 @@ export function App() {
             boardMode: "continuous",
             updatedAt: now,
           },
-          blockDoc: payload.blockDoc,
+          blockDoc: validPayload.blockDoc,
         };
 
         await saveDocumentBundle(newBundle);
@@ -1574,8 +1595,8 @@ export function App() {
         boardModeRef.current = "continuous";
         pdfBytesRef.current = undefined;
         snapshotHtmlRef.current = undefined;
-        blockDocRef.current = payload.blockDoc;
-        pendingAutoPaginateDocIdRef.current = payload.autoPaginate ? docId : null;
+        blockDocRef.current = validPayload.blockDoc;
+        pendingAutoPaginateDocIdRef.current = validPayload.autoPaginate ? docId : null;
 
         setPdfDoc((prev) => {
           void prev?.cleanup();
@@ -1584,7 +1605,7 @@ export function App() {
         setPdfBytes(undefined);
         setPdfPageBaseScales({});
         setSnapshotHtml(undefined);
-        setBlockDoc(payload.blockDoc);
+        setBlockDoc(validPayload.blockDoc);
         setOpenDisclosures(initialUi.disclosures);
         setActiveTabs(initialUi.tabs);
         setDocMeta(nextMeta);
@@ -1845,18 +1866,18 @@ export function App() {
   }, []);
 
   const handleOpenExternalUrl = useCallback(async (url: string) => {
-    const lower = url.toLowerCase();
-    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+    const trimmed = url.trim();
+    if (!isSafeHttpUrl(trimmed)) return;
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("open_external_url", { url });
-        return;
+        await invoke("open_external_url", { url: trimmed });
       } catch (err) {
         console.error("Failed invoking open_external_url:", err);
       }
+      return;
     }
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(trimmed, "_blank", "noopener,noreferrer");
   }, []);
 
   const runAutoPaginateForPage = useCallback((expectedDocId: string, pageId: string) => {
@@ -1993,21 +2014,30 @@ export function App() {
   }, [camera, frames]);
 
   const handleToggleBoardMode = useCallback(() => {
-    setBoardMode((prev) => {
-      if (prev === "continuous") {
-        if (savedFreeformFrames) {
-          setFrames(savedFreeformFrames);
-        } else {
-          setFrames((curr) => curr.map((f) => ({ ...f, locked: false })));
-        }
-        return "freeform";
+    if (boardMode === "continuous") {
+      if (savedFreeformFrames) {
+        setFrames((curr) => {
+          const liveById = new Map(curr.map((f) => [f.id, f]));
+          return savedFreeformFrames.map((f) => {
+            if (f.contentKind === "block-ir") {
+              const live = liveById.get(f.id);
+              if (live && Math.abs(live.height - f.height) > 1) {
+                return { ...f, height: live.height };
+              }
+            }
+            return f;
+          });
+        });
       } else {
-        setSavedFreeformFrames(frames);
-        setFrames((curr) => resetContinuousLayout(curr));
-        return "continuous";
+        setFrames((curr) => curr.map((f) => ({ ...f, locked: false })));
       }
-    });
-  }, [frames, savedFreeformFrames]);
+      setBoardMode("freeform");
+    } else {
+      setSavedFreeformFrames(framesRef.current);
+      setFrames((curr) => resetContinuousLayout(curr));
+      setBoardMode("continuous");
+    }
+  }, [boardMode, savedFreeformFrames]);
 
   const handleMoveFrame = useCallback((frameId: string, x: number, y: number) => {
     setFrames((prev) => prev.map((f) => (f.id === frameId ? { ...f, x, y } : f)));
@@ -2495,20 +2525,33 @@ export function App() {
       };
 
       const preStrokes = new Map(pre.strokes.map((s) => [s.id, s]));
+      const postStrokes = new Map(post.strokes.map((s) => [s.id, s]));
       for (const s of post.strokes) {
         if (preStrokes.get(s.id) !== s) {
           collectFromAnchor(s.anchor);
         }
       }
+      for (const s of pre.strokes) {
+        if (postStrokes.get(s.id) !== s) {
+          collectFromAnchor(s.anchor);
+        }
+      }
 
       const preHighlights = new Map(pre.highlights.map((h) => [h.id, h]));
+      const postHighlights = new Map(post.highlights.map((h) => [h.id, h]));
       for (const h of post.highlights) {
         if (preHighlights.get(h.id) !== h) {
           collectFromAnchor(h.anchor);
         }
       }
+      for (const h of pre.highlights) {
+        if (postHighlights.get(h.id) !== h) {
+          collectFromAnchor(h.anchor);
+        }
+      }
 
       const preStickies = new Map(pre.stickies.map((s) => [s.id, s]));
+      const postStickies = new Map(post.stickies.map((s) => [s.id, s]));
       for (const s of post.stickies) {
         if (preStickies.get(s.id) !== s) {
           collectFromAnchor(s.anchor);
@@ -2517,10 +2560,24 @@ export function App() {
           }
         }
       }
+      for (const s of pre.stickies) {
+        if (postStickies.get(s.id) !== s) {
+          collectFromAnchor(s.anchor);
+          for (const a of s.anchors ?? []) {
+            collectFromAnchor(a.anchor);
+          }
+        }
+      }
 
       const preTextBoxes = new Map(pre.textBoxes.map((tb) => [tb.id, tb]));
+      const postTextBoxes = new Map(post.textBoxes.map((tb) => [tb.id, tb]));
       for (const tb of post.textBoxes) {
         if (preTextBoxes.get(tb.id) !== tb) {
+          collectFromAnchor(tb.anchor);
+        }
+      }
+      for (const tb of pre.textBoxes) {
+        if (postTextBoxes.get(tb.id) !== tb) {
           collectFromAnchor(tb.anchor);
         }
       }
@@ -3166,14 +3223,18 @@ export function App() {
               )}
             </div>
 
-            {docMeta.sourceUrl && (
+            {docMeta.sourceUrl && isSafeHttpUrl(docMeta.sourceUrl) && (
               <a
-                href={docMeta.sourceUrl}
+                href={docMeta.sourceUrl.trim()}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="chrome-btn"
                 style={{ padding: "0 6px" }}
-                title={`Original source: ${docMeta.sourceUrl}`}
+                title={`Original source: ${docMeta.sourceUrl.trim()}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void handleOpenExternalUrl(docMeta.sourceUrl!);
+                }}
               >
                 <ExternalLink size={13} />
               </a>

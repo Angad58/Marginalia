@@ -142,6 +142,7 @@ export function searchBlockDocument(
     blocks: Block[],
     insideHiddenDisclosure: boolean,
     insideInactiveTab: boolean,
+    idPrefix = "blk",
   ): void {
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i]!;
@@ -154,7 +155,7 @@ export function searchBlockDocument(
           insideHiddenDisclosure,
           insideInactiveTab,
           matches,
-          "blk",
+          idPrefix,
         );
       }
 
@@ -165,6 +166,7 @@ export function searchBlockDocument(
             block.children,
             insideHiddenDisclosure || !isOpen,
             insideInactiveTab,
+            idPrefix,
           );
           break;
         }
@@ -172,26 +174,39 @@ export function searchBlockDocument(
           const activeTabId =
             activeTabs[block.id] ?? block.defaultTabId ?? block.tabs[0]?.id ?? "";
           for (const tab of block.tabs) {
+            const tabInactive = insideInactiveTab || tab.id !== activeTabId;
+            if (tab.label) {
+              findMatchesInText(
+                tab.label,
+                queryLower,
+                block.id,
+                insideHiddenDisclosure,
+                tabInactive,
+                matches,
+                `${idPrefix}:tab-${tab.id}`,
+              );
+            }
             walk(
               tab.children,
               insideHiddenDisclosure,
-              insideInactiveTab || tab.id !== activeTabId,
+              tabInactive,
+              idPrefix,
             );
           }
           break;
         }
         case "blockquote":
         case "callout":
-          walk(block.children, insideHiddenDisclosure, insideInactiveTab);
+          walk(block.children, insideHiddenDisclosure, insideInactiveTab, idPrefix);
           break;
         case "list":
           for (const item of block.items) {
-            walk(item.children, insideHiddenDisclosure, insideInactiveTab);
+            walk(item.children, insideHiddenDisclosure, insideInactiveTab, idPrefix);
           }
           break;
         case "columns":
           for (const col of block.columns) {
-            walk(col, insideHiddenDisclosure, insideInactiveTab);
+            walk(col, insideHiddenDisclosure, insideInactiveTab, idPrefix);
           }
           break;
         case "heading":
@@ -215,20 +230,7 @@ export function searchBlockDocument(
   walk(doc.blocks, false, false);
 
   for (const [fnId, fnBlocks] of Object.entries(doc.footnotes)) {
-    for (const fnBlock of fnBlocks) {
-      const ownText = extractOwnSearchableText(fnBlock);
-      if (ownText) {
-        findMatchesInText(
-          ownText,
-          queryLower,
-          fnBlock.id,
-          false,
-          false,
-          matches,
-          `fn-${fnId}`,
-        );
-      }
-    }
+    walk(fnBlocks, false, false, `fn-${fnId}`);
   }
 
   return matches;

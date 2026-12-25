@@ -452,6 +452,12 @@ export const TextBoxLayer: React.FC<TextBoxLayerProps> = React.memo(({
                 fontSize: tb.fontSize,
               }}
               onFocus={() => onFocusTextBox(tb.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                }
+              }}
               onBlur={() => {
                 if (focusedTextBoxId === tb.id) onFocusTextBox(null);
                 if (tb.text.trim() === "") {

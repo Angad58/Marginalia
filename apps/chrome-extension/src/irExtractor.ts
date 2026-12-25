@@ -136,6 +136,7 @@ function shouldIgnoreElement(
   win: Window,
   useLayout: boolean,
   insideCollapsedPanel = false,
+  ignoreZeroRect = false,
 ): boolean {
   const tag = el.tagName;
   if (
@@ -170,8 +171,8 @@ function shouldIgnoreElement(
   }
 
   // Allow explicitly collapsed disclosure/tab panels to be walked by their specialized extractors;
-  // inside a collapsed panel, skip bounding-rect 0x0 checks because parent grid-rows-[0fr]/display:none collapses child rects.
-  if (!isStyleOrLayoutVisible(el, win, useLayout, insideCollapsedPanel)) {
+  // inside a collapsed panel (or for activeRoot itself), skip bounding-rect 0x0 checks.
+  if (!isStyleOrLayoutVisible(el, win, useLayout, insideCollapsedPanel || ignoreZeroRect)) {
     return true;
   }
   return false;
@@ -287,6 +288,7 @@ function getPositiveDimension(val: number | string | null | undefined): number |
 interface ExtractorCtx {
   doc: Document;
   win: Window;
+  activeRoot: HTMLElement;
   baseHref: string;
   useLayout: boolean;
   insideCollapsedPanel: boolean;
@@ -749,17 +751,28 @@ function inlineSvgCssVariables(liveSvg: SVGSVGElement, win: Window): string {
     const live = liveNodes[i]!;
     const target = cloneNodes[i]!;
     const computed = win.getComputedStyle(live);
+    const hasStyle = target instanceof SVGElement || target instanceof HTMLElement;
 
-    for (const prop of ["color", "fill", "stroke", "stop-color"] as const) {
+    for (const prop of ["color", "fill", "stroke", "stop-color", "flood-color"] as const) {
       const attrVal = target.getAttribute(prop);
-      const inlineVal = target instanceof SVGElement || target instanceof HTMLElement ? target.style.getPropertyValue(prop) : "";
-      const raw = attrVal || inlineVal;
-      if (raw && raw.includes("var(")) {
-        const resolved = computed.getPropertyValue(prop);
-        if (resolved && resolved.trim()) {
-          target.setAttribute(prop, resolved.trim());
+      const inlineVal = hasStyle ? target.style.getPropertyValue(prop) : "";
+      const hasAttrVar = Boolean(attrVal && attrVal.includes("var("));
+      const hasInlineVar = Boolean(inlineVal && inlineVal.includes("var("));
+      if (hasAttrVar || hasInlineVar) {
+        const resolvedRaw = computed.getPropertyValue(prop).trim();
+        const resolved = resolvedRaw && !resolvedRaw.includes("var(") ? resolvedRaw : "";
+        if (resolved) {
+          target.setAttribute(prop, resolved);
+          if (hasStyle && hasInlineVar) {
+            target.style.setProperty(prop, resolved);
+          }
         } else if (prop === "color" || prop === "stroke") {
           target.setAttribute(prop, "currentColor");
+          if (hasStyle && hasInlineVar) {
+            target.style.setProperty(prop, "currentColor");
+          }
+        } else if (hasStyle && hasInlineVar) {
+          target.style.removeProperty(prop);
         }
       }
     }
@@ -966,7 +979,7 @@ function findTabsContainer(el: Element): { tablist: Element; panels: Element[] }
       c !== directTablist &&
       c.getAttribute("role") !== "tabpanel" &&
       !panels.includes(c) &&
-      !c.contains(panels[0] ?? null),
+      !panels.some((p) => c.contains(p)),
   );
   if (nonTabNonPanelChildren.length > 1) return null;
 
@@ -1211,12 +1224,35 @@ function extractBlocksFromContainerChildren(container: Element, ctx: ExtractorCt
   return blocks;
 }
 
-function extractBlocksFromElement(el: Element, ctx: ExtractorCtx): Block[] {
+const SEMANTIC_DISCLOSURE_PANEL_TAGS = new Set([
+  "UL",
+  "OL",
+  "BLOCKQUOTE",
+  "PRE",
+  "TABLE",
+  "FIGURE",
+  "DETAILS",
+]);
+
+function extractBlocksFromElement(
+  el: Element,
+  ctx: ExtractorCtx,
+  skipSelfVisibility = false,
+): Block[] {
   if (ctx.consumedElements.has(el)) return [];
 
   // Allow explicitly closed disclosure panels to be extracted by findLensDisclosureParts/details,
-  // but ignore normal hidden elements.
-  if (shouldIgnoreElement(el, ctx.win, ctx.useLayout, ctx.insideCollapsedPanel)) {
+  // and do not reject activeRoot solely for having a 0x0 bounding rect.
+  if (
+    !skipSelfVisibility &&
+    shouldIgnoreElement(
+      el,
+      ctx.win,
+      ctx.useLayout,
+      ctx.insideCollapsedPanel,
+      el === ctx.activeRoot,
+    )
+  ) {
     return [];
   }
 
@@ -1423,7 +1459,9 @@ function extractBlocksFromElement(el: Element, ctx: ExtractorCtx): Block[] {
     if (!disc.defaultOpen) ctx.insideCollapsedPanel = true;
     let children: Block[] = [];
     try {
-      children = extractBlocksFromContainerChildren(disc.panel, ctx);
+      children = SEMANTIC_DISCLOSURE_PANEL_TAGS.has(disc.panel.tagName)
+        ? extractBlocksFromElement(disc.panel, ctx, true)
+        : extractBlocksFromContainerChildren(disc.panel, ctx);
     } finally {
       ctx.insideCollapsedPanel = prevInside;
     }
@@ -1574,6 +1612,27 @@ function extractBlocksFromElement(el: Element, ctx: ExtractorCtx): Block[] {
           },
         ];
       }
+      if (isSubstantialSvgFigure(sole, ctx.useLayout)) {
+        const id = nextBlockId(ctx);
+        registerAnchorsForElement(ctx, el, id, true);
+        const svgEl = sole as SVGSVGElement;
+        const viewBox = svgEl.getAttribute("viewBox") || undefined;
+        const svgMarkup = inlineSvgCssVariables(svgEl, ctx.win);
+        const fallbackText =
+          svgEl.getAttribute("aria-label")?.trim() ||
+          svgEl.querySelector("title")?.textContent?.trim() ||
+          normalizeText(svgEl.textContent || "").trim() ||
+          "SVG diagram";
+        return [
+          {
+            id,
+            type: "svg-figure",
+            svgMarkup,
+            ...(viewBox ? { viewBox } : {}),
+            fallbackText,
+          },
+        ];
+      }
     }
 
     const id = nextBlockId(ctx);
@@ -1601,57 +1660,63 @@ function extractBlocksFromElement(el: Element, ctx: ExtractorCtx): Block[] {
 }
 
 function harvestFootnotes(activeRoot: HTMLElement, ctx: ExtractorCtx): void {
-  // 1. Standard HTML/Markdown/Wikipedia footnote lists (`section.footnotes`, `[role="doc-endnotes"]`, `ol.references`)
-  const containerSelectors = [
-    "section.footnotes",
-    "div.footnotes",
-    "[role='doc-endnotes']",
-    "ol.references",
-  ];
-  for (const sel of containerSelectors) {
-    for (const container of Array.from(activeRoot.querySelectorAll(sel))) {
-      if (ctx.consumedElements.has(container)) continue;
-      ctx.consumedElements.add(container);
+  const mainOutline = ctx.outline;
+  ctx.outline = [];
+  try {
+    // 1. Standard HTML/Markdown/Wikipedia footnote lists (`section.footnotes`, `[role="doc-endnotes"]`, `ol.references`)
+    const containerSelectors = [
+      "section.footnotes",
+      "div.footnotes",
+      "[role='doc-endnotes']",
+      "ol.references",
+    ];
+    for (const sel of containerSelectors) {
+      for (const container of Array.from(activeRoot.querySelectorAll(sel))) {
+        if (ctx.consumedElements.has(container)) continue;
+        ctx.consumedElements.add(container);
 
-      const items = Array.from(container.querySelectorAll("li[id], div[id^='fn'], [role='doc-endnote']"));
-      for (const item of items) {
-        const rawId = item.getAttribute("id");
-        if (!rawId) continue;
-        const key = normalizeFootnoteId(rawId);
-        // Strip backlinks before extracting
-        const clone = item.cloneNode(true) as Element;
-        for (const back of Array.from(clone.querySelectorAll("a.footnote-backref, a[role='doc-backlink'], .mw-cite-backlink"))) {
-          back.remove();
-        }
-        const blocks = extractBlocksFromContainerChildren(clone, ctx);
-        if (blocks.length > 0) {
-          ctx.footnotes[key] = blocks;
-          ctx.footnoteKeys.add(key);
+        const items = Array.from(container.querySelectorAll("li[id], div[id^='fn'], [role='doc-endnote']"));
+        for (const item of items) {
+          const rawId = item.getAttribute("id");
+          if (!rawId) continue;
+          const key = normalizeFootnoteId(rawId);
+          // Strip backlinks before extracting
+          const clone = item.cloneNode(true) as Element;
+          for (const back of Array.from(clone.querySelectorAll("a.footnote-backref, a[role='doc-backlink'], .mw-cite-backlink"))) {
+            back.remove();
+          }
+          const blocks = extractBlocksFromContainerChildren(clone, ctx);
+          if (blocks.length > 0) {
+            ctx.footnotes[key] = blocks;
+            ctx.footnoteKeys.add(key);
+          }
         }
       }
     }
-  }
 
-  // 2. Substack `.footnote` blocks
-  for (const fnDiv of Array.from(activeRoot.querySelectorAll(".footnote[data-component-name='FootnoteToDOM'], div.footnote"))) {
-    if (ctx.consumedElements.has(fnDiv)) continue;
-    const anchor = fnDiv.querySelector("a.footnote-number[href], a[id^='footnote-']");
-    const hrefOrId = anchor?.getAttribute("id") || anchor?.getAttribute("href") || fnDiv.getAttribute("id") || "";
-    const contentEl = fnDiv.querySelector(".footnote-content") || fnDiv;
-    // Derive footnote ID matching Substack `href="#footnote-1"` or `id="footnote-1"`
-    const numMatch = /(?:footnote-(?:anchor-)?)(\d+)/i.exec(hrefOrId);
-    const key = numMatch ? `footnote-${numMatch[1]}` : normalizeFootnoteId(hrefOrId || `fn-${ctx.footnoteKeys.size + 1}`);
-    ctx.consumedElements.add(fnDiv);
+    // 2. Substack `.footnote` blocks
+    for (const fnDiv of Array.from(activeRoot.querySelectorAll(".footnote[data-component-name='FootnoteToDOM'], div.footnote"))) {
+      if (ctx.consumedElements.has(fnDiv)) continue;
+      const anchor = fnDiv.querySelector("a.footnote-number[href], a[id^='footnote-']");
+      const hrefOrId = anchor?.getAttribute("id") || anchor?.getAttribute("href") || fnDiv.getAttribute("id") || "";
+      const contentEl = fnDiv.querySelector(".footnote-content") || fnDiv;
+      // Derive footnote ID matching Substack `href="#footnote-1"` or `id="footnote-1"`
+      const numMatch = /(?:footnote-(?:anchor-)?)(\d+)/i.exec(hrefOrId);
+      const key = numMatch ? `footnote-${numMatch[1]}` : normalizeFootnoteId(hrefOrId || `fn-${ctx.footnoteKeys.size + 1}`);
+      ctx.consumedElements.add(fnDiv);
 
-    const clone = contentEl.cloneNode(true) as Element;
-    for (const numLink of Array.from(clone.querySelectorAll("a.footnote-number"))) {
-      numLink.remove();
+      const clone = contentEl.cloneNode(true) as Element;
+      for (const numLink of Array.from(clone.querySelectorAll("a.footnote-number"))) {
+        numLink.remove();
+      }
+      const blocks = extractBlocksFromContainerChildren(clone, ctx);
+      if (blocks.length > 0) {
+        ctx.footnotes[key] = blocks;
+        ctx.footnoteKeys.add(key);
+      }
     }
-    const blocks = extractBlocksFromContainerChildren(clone, ctx);
-    if (blocks.length > 0) {
-      ctx.footnotes[key] = blocks;
-      ctx.footnoteKeys.add(key);
-    }
+  } finally {
+    ctx.outline = mainOutline;
   }
 }
 
@@ -1674,6 +1739,10 @@ async function expandLazyInteractiveNodes(
   for (const trigger of triggers) {
     if (clickedCount >= 30) break;
     if (clicked.has(trigger)) continue;
+    const hasPopup = trigger.getAttribute("aria-haspopup");
+    if ((hasPopup && hasPopup !== "false") || trigger.closest("[aria-haspopup]:not([aria-haspopup='false'])")) {
+      continue;
+    }
     if (isAudioOrDialogControl(trigger) || isOmittedEndFooterButton(trigger)) continue;
     if (trigger.closest(IR_NAV_CHROME_SELECTOR) || trigger.closest(FLOATING_POPOVER_SELECTOR)) continue;
     if (trigger.closest("[role='tablist']")) continue;
@@ -1848,6 +1917,7 @@ export async function extractBlockDocument(
   const ctx: ExtractorCtx = {
     doc,
     win,
+    activeRoot,
     baseHref: sourceUrl,
     useLayout,
     insideCollapsedPanel: false,

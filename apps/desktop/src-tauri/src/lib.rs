@@ -107,11 +107,31 @@ fn compute_page_breaks(
 
 fn validate_external_url(url: &str) -> Result<(), String> {
     let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+    let after_scheme = if lower.starts_with("https://") {
+        &url["https://".len()..]
+    } else if lower.starts_with("http://") {
+        &url["http://".len()..]
+    } else {
         return Err("Only http:// and https:// URLs are allowed".to_string());
+    };
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>'))
+    {
+        return Err("URL contains invalid control characters, whitespace, or unsafe delimiters".to_string());
     }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("URL contains invalid control characters or whitespace".to_string());
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split_once(']')
+            .map(|(h, _)| h.trim_start_matches('['))
+            .unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("URL must include a non-empty host".to_string());
     }
     Ok(())
 }
@@ -178,6 +198,7 @@ mod tests {
         assert!(validate_external_url("https://example.com/path?a=1#frag").is_ok());
         assert!(validate_external_url("http://localhost:3000/test").is_ok());
         assert!(validate_external_url("HTTPS://LENSACADEMY.ORG/a").is_ok());
+        assert!(validate_external_url("https://[::1]:8080/ok").is_ok());
 
         assert!(validate_external_url("javascript:alert(1)").is_err());
         assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
@@ -185,5 +206,12 @@ mod tests {
         assert!(validate_external_url("https://example.com/with space").is_err());
         assert!(validate_external_url("https://example.com/\nfoo").is_err());
         assert!(validate_external_url("https://example.com/\0foo").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("http://").is_err());
+        assert!(validate_external_url("https:///path").is_err());
+        assert!(validate_external_url("https://:8080").is_err());
+        assert!(validate_external_url("https://user@").is_err());
+        assert!(validate_external_url("https://example.com/\"quote").is_err());
+        assert!(validate_external_url("https://example.com/<script>").is_err());
     }
 }
