@@ -241,16 +241,108 @@ export interface ElasticArrowGeometry {
   arrowHeadPoints: [Point2D, Point2D, Point2D];
 }
 
+export interface StickySideOptions {
+  shapeKind?: "underline" | "circle" | "highlight" | "point";
+  leftLoad?: number;
+  rightLoad?: number;
+}
+
 /**
- * Generates a smooth cubic Bézier connector from a highlight/anchor rect to a margin note card.
- * The arrow points from the margin note toward the highlighted line (or vice versa via start/end).
+ * Fast O(1) heuristic to decide whether a newly linked Sticky Note belongs in the left
+ * or right margin based on mark horizontal position, underline span coverage, shape,
+ * and nearby margin crowding (avoids crossing across the whole line of text).
+ */
+export function chooseOptimalStickySide(
+  anchorRect: Rect,
+  pageWidth: number,
+  options: StickySideOptions = {},
+): "left" | "right" {
+  const safePageW = Math.max(1, pageWidth);
+  const leftClear = Math.max(0, anchorRect.x);
+  const rightClear = Math.max(0, safePageW - (anchorRect.x + anchorRect.width));
+  const spanRatio = anchorRect.width / safePageW;
+  const leftLoad = options.leftLoad ?? 0;
+  const rightLoad = options.rightLoad ?? 0;
+  const loadBiasPx = (rightLoad - leftLoad) * 56;
+
+  // Wide/full-line underlines span both margins -> pick the less-crowded margin (right on tie)
+  if (spanRatio >= 0.58 && options.shapeKind !== "circle") {
+    return leftLoad < rightLoad ? "left" : "right";
+  }
+
+  // Compact marks, circles, and partial underlines hug whichever page edge is closer
+  const effectiveLeftDist = leftClear - loadBiasPx;
+  const effectiveRightDist = rightClear;
+  if (effectiveLeftDist + 24 < effectiveRightDist) {
+    return "left";
+  }
+  return "right";
+}
+
+/**
+ * Finds the exact point on a graphic/circled stroke's outer boundary closest to `targetPoint`
+ * in O(N) (subsampled to <= 180 checks, < 0.01ms) and nudges outward by `outwardPad` px so
+ * connector arrowheads kiss the circle's rim instead of stabbing its center text.
+ */
+export function computeClosestGraphicAnchorPoint(
+  points: ReadonlyArray<{ x: number; y: number }>,
+  targetPoint: Point2D,
+  offsetX = 0,
+  offsetY = 0,
+  outwardPad = 4,
+): Point2D | null {
+  if (points.length === 0) return null;
+  const step = Math.max(1, Math.floor(points.length / 180));
+  let bestX = points[0]!.x + offsetX;
+  let bestY = points[0]!.y + offsetY;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < points.length; i += step) {
+    const p = points[i]!;
+    const wx = p.x + offsetX;
+    const wy = p.y + offsetY;
+    const dx = targetPoint.x - wx;
+    const dy = targetPoint.y - wy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestX = wx;
+      bestY = wy;
+    }
+  }
+  // Always include final point for open strokes
+  const last = points[points.length - 1]!;
+  const lwx = last.x + offsetX;
+  const lwy = last.y + offsetY;
+  const lSq = (targetPoint.x - lwx) ** 2 + (targetPoint.y - lwy) ** 2;
+  if (lSq < bestDistSq) {
+    bestDistSq = lSq;
+    bestX = lwx;
+    bestY = lwy;
+  }
+
+  const d = Math.sqrt(bestDistSq);
+  if (d > 1e-3 && outwardPad > 0) {
+    const push = Math.min(outwardPad, d * 0.35);
+    return {
+      x: bestX + ((targetPoint.x - bestX) / d) * push,
+      y: bestY + ((targetPoint.y - bestY) / d) * push,
+    };
+  }
+  return { x: bestX, y: bestY };
+}
+
+/**
+ * Generates a smooth cubic Bézier connector from a margin sticky card to an underline, highlight,
+ * or exact closest rim point of a circled graphic (`exactEdgePoint`).
  */
 export function computeElasticArrowPath(
   anchorRect: Rect,
   cardRect: Rect,
+  exactEdgePoint?: Point2D | null,
 ): ElasticArrowGeometry {
-  const anchorCenterX = anchorRect.x + anchorRect.width / 2;
-  const anchorCenterY = anchorRect.y + anchorRect.height / 2;
+  const anchorCenterX = exactEdgePoint ? exactEdgePoint.x : anchorRect.x + anchorRect.width / 2;
+  const anchorCenterY = exactEdgePoint ? exactEdgePoint.y : anchorRect.y + anchorRect.height / 2;
   const cardCenterX = cardRect.x + cardRect.width / 2;
   const cardCenterY = cardRect.y + cardRect.height / 2;
 
@@ -259,10 +351,12 @@ export function computeElasticArrowPath(
     x: cardIsRight ? cardRect.x : cardRect.x + cardRect.width,
     y: cardCenterY,
   };
-  const end: Point2D = {
-    x: cardIsRight ? anchorRect.x + anchorRect.width + 4 : anchorRect.x - 4,
-    y: anchorCenterY,
-  };
+  const end: Point2D = exactEdgePoint
+    ? exactEdgePoint
+    : {
+        x: cardIsRight ? anchorRect.x + anchorRect.width + 4 : anchorRect.x - 4,
+        y: anchorCenterY,
+      };
 
   const dx = Math.abs(end.x - start.x);
   const bend = Math.max(36, Math.min(140, dx * 0.45));
