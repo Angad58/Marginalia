@@ -1,0 +1,176 @@
+/* Paper Background Overrides, Subtle PDF Tinting & Generous Book Writing Margins */
+
+:root {
+  --book-margin-x: 112px;
+}
+
+/* Generous themed writing margins around the prose column inside book pages */
+.mg-block-doc-inner,
+.mg-block-doc-inner--book-margins {
+  padding-left: var(--book-margin-x, 112px);
+  padding-right: var(--book-margin-x, 112px);
+}
+
+@media (max-width: 920px) {
+  :root {
+    --book-margin-x: 40px;
+  }
+
+  .mg-block-doc-inner,
+  .mg-block-doc-inner--book-margins {
+    padding-left: var(--book-margin-x, 40px);
+    padding-right: var(--book-margin-x, 40px);
+  }
+}
+
+/* Subtle multiply tint for PDF canvases when Tint PDFs is enabled */
+html[data-paper-tint-pdf="true"] .paper-frame--pdf-tinted canvas {
+  mix-blend-mode: multiply;
+  filter: contrast(0.98) brightness(0.99);
+}
+
+html[data-paper-tint-pdf="false"] .paper-frame--pdf-tinted canvas {
+  mix-blend-mode: normal;
+  filter: none;
+}
+
+/* Appearance Popover — Page Background Section (plain typography, no color swatches) */
+.theme-menu {
+  width: 236px;
+}
+
+.paper-bg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 2px 2px 1px;
+}
+
+.paper-bg-section-label {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--chrome-muted);
+  padding: 0 4px;
+}
+
+.paper-bg-preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.paper-bg-preset-btn {
+  appearance: none;
+  border: 1px solid var(--chrome-border);
+  background: transparent;
+  color: var(--chrome-text);
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.paper-bg-preset-btn:hover {
+  background: var(--chrome-hover);
+}
+
+.paper-bg-preset-btn--active {
+  background: var(--chrome-active-bg);
+  color: var(--chrome-active-text);
+  border-color: transparent;
+}
+
+.paper-bg-preset-btn--active:hover {
+  background: var(--chrome-active-bg);
+}
+
+.paper-bg-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.paper-bg-custom-label {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--chrome-muted);
+  white-space: nowrap;
+}
+
+.paper-bg-custom-label--active {
+  color: var(--chrome-text);
+  font-weight: 600;
+}
+
+.paper-bg-hex-input {
+  width: 96px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.paper-bg-hex-input::placeholder {
+  color: var(--chrome-muted);
+  opacity: 0.72;
+}
+
+.paper-bg-hex-input:focus {
+  border-color: var(--accent);
+  background: var(--chrome-bg-solid);
+}
+
+.paper-bg-hex-input--active {
+  border-color: var(--accent);
+}
+
+.paper-bg-hex-input--invalid {
+  border-color: var(--accent);
+  opacity: 0.85;
+}
+
+.paper-bg-tint-row {
+  padding: 2px 2px 0;
+}
+
+.paper-bg-tint-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--chrome-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.paper-bg-tint-toggle input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
