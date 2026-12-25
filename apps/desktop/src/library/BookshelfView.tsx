@@ -23,6 +23,7 @@ import {
 import type { DocumentMeta } from "@marginalia/shared";
 import { ThemePicker } from "../components/ThemePicker";
 import type { StoredDocumentBundle } from "../storage/libraryBridge";
+import type { PaperBgConfig } from "../styles/paperBackground";
 import type { ThemeAppearance, ThemeFamilyId } from "../styles/themes";
 import { searchLibraryBundles, type GlobalSearchHit } from "./librarySearch";
 
@@ -39,8 +40,10 @@ interface BookshelfViewProps {
   hasActiveSession: boolean;
   themeFamily: ThemeFamilyId;
   appearance: ThemeAppearance;
+  paperBg?: PaperBgConfig;
   onChangeThemeFamily: (family: ThemeFamilyId) => void;
   onChangeAppearance: (appearance: ThemeAppearance) => void;
+  onChangePaperBg?: (next: PaperBgConfig) => void;
   onResumeReading: () => void;
   onOpenDocument: (docId: string, jumpTarget?: DocumentJumpTarget) => void;
   onOpenPdfPicker: () => void;
@@ -90,8 +93,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   hasActiveSession,
   themeFamily,
   appearance,
+  paperBg,
   onChangeThemeFamily,
   onChangeAppearance,
+  onChangePaperBg,
   onResumeReading,
   onOpenDocument,
   onOpenPdfPicker,
@@ -363,8 +368,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             <ThemePicker
               family={themeFamily}
               appearance={appearance}
+              paperBg={paperBg}
               onChangeFamily={onChangeThemeFamily}
               onChangeAppearance={onChangeAppearance}
+              onChangePaperBg={onChangePaperBg}
             />
           </div>
         </header>
@@ -802,7 +809,16 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                               className="book-open-btn"
                               onClick={() => onOpenDocument(meta.id)}
                             >
-                              {isActive ? "Continue Reading" : "Open"}
+                              {(() => {
+                                const autoBm = (bundle.bookmarks ?? []).find((b) => b.kind === "auto");
+                                const resumeSuffix =
+                                  autoBm && autoBm.pageIndex > 0
+                                    ? ` · p. ${autoBm.pageIndex + 1}`
+                                    : "";
+                                return isActive
+                                  ? `Continue Reading${resumeSuffix}`
+                                  : `Open${resumeSuffix}`;
+                              })()}
                             </button>
 
                             <button
