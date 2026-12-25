@@ -15,6 +15,21 @@ import {
 import type { ThemeMode } from "../state/studioState";
 
 export const INK_OVERSCAN_PX = 220;
+export const DEFAULT_HIGHLIGHTER_WIDTH = 18;
+const MIN_HIGHLIGHTER_WIDTH = 12;
+const MAX_HIGHLIGHTER_WIDTH = 34;
+
+/**
+ * Resolves the flat-chisel wash width for highlighter strokes independently of graphite `strokeSize`.
+ * Legacy strokes saved with small graphite widths (`< 10 px`) fall back to `DEFAULT_HIGHLIGHTER_WIDTH`,
+ * while explicit highlighter widths are clamped cleanly to `[12, 34] px`.
+ */
+export function resolveHighlighterWidth(size: number): number {
+  if (!Number.isFinite(size) || size < 10) {
+    return DEFAULT_HIGHLIGHTER_WIDTH;
+  }
+  return Math.min(MAX_HIGHLIGHTER_WIDTH, Math.max(MIN_HIGHLIGHTER_WIDTH, size));
+}
 
 interface LocalBounds {
   minX: number;
@@ -123,7 +138,14 @@ function computeStrokeGeometry(stroke: InkStroke, useCache: boolean): CachedStro
     if (cached) return cached;
   }
 
-  const pad = Math.max(8, stroke.size * 3.2);
+  const isHighlighter = stroke.tool === "highlighter";
+  const isPencil = stroke.tool === "pencil";
+  const isThinPencil = stroke.tool === "fine-pen";
+  const highlighterWidth = isHighlighter ? resolveHighlighterWidth(stroke.size) : 0;
+
+  const pad = isHighlighter
+    ? Math.max(12, highlighterWidth * 0.75)
+    : Math.max(8, stroke.size * 3.2);
 
   if (stroke.snappedShape) {
     const { x1, y1, x2, y2 } = stroke.snappedShape;
@@ -151,12 +173,8 @@ function computeStrokeGeometry(stroke: InkStroke, useCache: boolean): CachedStro
     return empty;
   }
 
-  const isHighlighter = stroke.tool === "highlighter";
-  const isPencil = stroke.tool === "pencil";
-  const isThinPencil = stroke.tool === "fine-pen";
-
   const avgTilt = averageTiltMagnitude(pts);
-  const tiltBoost = isPencil || isHighlighter ? 1 + Math.min(0.45, avgTilt / 90) : 1;
+  const tiltBoost = isPencil ? 1 + Math.min(0.45, avgTilt / 90) : 1;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -181,14 +199,14 @@ function computeStrokeGeometry(stroke: InkStroke, useCache: boolean): CachedStro
   }
 
   const baseSize = isHighlighter
-    ? stroke.size * 2.35
+    ? highlighterWidth
     : isThinPencil
       ? Math.max(1.45, stroke.size * 0.62)
       : stroke.size * 1.02;
 
   const outline = getStroke(mappedPoints, {
-    size: baseSize * tiltBoost,
-    thinning: isHighlighter ? 0.04 : isThinPencil ? 0.36 : 0.34,
+    size: isHighlighter ? baseSize : baseSize * tiltBoost,
+    thinning: isHighlighter ? 0.02 : isThinPencil ? 0.36 : 0.34,
     smoothing: isHighlighter ? 0.45 : 0.6,
     streamline: isHighlighter ? 0.55 : 0.5,
     easing: (t) => t,
@@ -230,7 +248,10 @@ export function getStrokeWorldBounds(
   }
   if (resolved.snappedShapeOverride) {
     const { kind, x1, y1, x2, y2 } = resolved.snappedShapeOverride;
-    const pad = Math.max(8, stroke.size * 3.2);
+    const pad =
+      stroke.tool === "highlighter"
+        ? Math.max(12, resolveHighlighterWidth(stroke.size) * 0.75)
+        : Math.max(8, stroke.size * 3.2);
     const headPad = kind === "arrow" ? Math.max(24, stroke.size * 6) : pad;
     const minX = resolved.ox + resolved.dx + Math.min(x1, x2) - headPad;
     const minY = resolved.oy + resolved.dy + Math.min(y1, y2) - headPad;
@@ -378,7 +399,8 @@ export function drawInkStroke(
   ctx.save();
   if (stroke.tool === "highlighter") {
     ctx.globalCompositeOperation = theme === "light" ? "multiply" : "screen";
-    ctx.globalAlpha = theme === "light" ? stroke.opacity : Math.min(stroke.opacity, 0.3);
+    ctx.globalAlpha =
+      theme === "light" ? Math.min(stroke.opacity, 0.42) : Math.min(stroke.opacity, 0.3);
   } else {
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = stroke.opacity;
@@ -434,7 +456,7 @@ export function drawInkStroke(
     } else {
       ctx.lineWidth =
         stroke.tool === "highlighter"
-          ? stroke.size * 2.4
+          ? resolveHighlighterWidth(stroke.size)
           : stroke.tool === "fine-pen"
             ? Math.max(1.35, stroke.size * 0.62)
             : stroke.size * 0.86;
