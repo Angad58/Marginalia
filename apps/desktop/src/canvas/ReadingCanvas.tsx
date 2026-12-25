@@ -2225,7 +2225,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           }
         }
 
-        // Match underlines, circled text, and deliberate pen marks against page text so every mark is indexed!
+        // Match circles FIRST (closed loops enclosing words), then underlines, then deliberate pen marks!
         if (
           !active.isArrowMode &&
           finalStroke.space === "page" &&
@@ -2234,77 +2234,77 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         ) {
           const matchedPageId = finalStroke.pageId;
           const words = getWordSpansForPage(matchedPageId);
-          const underlineMatch = matchPenUnderlineText(finalStroke, words);
-          if (underlineMatch) {
-            const lineBottom = Math.max(...underlineMatch.rects.map((r) => r.y + r.height));
-            const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
-
-            let avgY = 0;
-            if (finalStroke.snappedShape) {
-              avgY = (finalStroke.snappedShape.y1 + finalStroke.snappedShape.y2) / 2;
-            } else {
-              avgY =
-                finalStroke.points.reduce((acc, p) => acc + p.y, 0) /
-                Math.max(1, finalStroke.points.length);
-            }
-
-            const deltaY = avgY < targetY ? Math.min(5, targetY - avgY) : 0;
+          const circleMatch = matchCircledText(finalStroke, words);
+          if (circleMatch) {
             const matchedFrame = framesByIdRef.current.get(matchedPageId);
             const textAnchor =
               matchedFrame?.contentKind === "block-ir"
-                ? buildTextRangeAnchor(matchedPageId, underlineMatch, UNDERLINE_CLEARANCE_PX)
+                ? buildTextRangeAnchor(matchedPageId, circleMatch, 0)
                 : undefined;
-
-            finalStroke = {
-              ...finalStroke,
-              opacity: UNDERLINE_OPACITY,
-              anchor: textAnchor ?? finalStroke.anchor,
-              points:
-                deltaY > 0
-                  ? finalStroke.points.map((p) => ({ ...p, y: p.y + deltaY }))
-                  : finalStroke.points,
-              snappedShape:
-                finalStroke.snappedShape && deltaY > 0
-                  ? {
-                      ...finalStroke.snappedShape,
-                      y1: finalStroke.snappedShape.y1 + deltaY,
-                      y2: finalStroke.snappedShape.y2 + deltaY,
-                    }
-                  : finalStroke.snappedShape,
-            };
-
+            if (textAnchor && !finalStroke.anchor) {
+              finalStroke = { ...finalStroke, anchor: textAnchor };
+            }
             capturedHighlight = {
               id: makeId("hl"),
               pageId: matchedPageId,
-              rects: underlineMatch.rects,
-              exactText: underlineMatch.exactText,
-              contextBefore: underlineMatch.contextBefore,
-              contextAfter: underlineMatch.contextAfter,
-              source: "pen-underline",
+              rects: circleMatch.rects,
+              exactText: circleMatch.exactText,
+              contextBefore: circleMatch.contextBefore,
+              contextAfter: circleMatch.contextAfter,
+              source: "pen-circle",
               linkedStrokeIds: [finalStroke.id],
               color: finalStroke.color,
               anchor: textAnchor,
               createdAt: new Date().toISOString(),
             };
           } else {
-            const circleMatch = matchCircledText(finalStroke, words);
-            if (circleMatch) {
+            const underlineMatch = matchPenUnderlineText(finalStroke, words);
+            if (underlineMatch) {
+              const lineBottom = Math.max(...underlineMatch.rects.map((r) => r.y + r.height));
+              const targetY = lineBottom + UNDERLINE_CLEARANCE_PX;
+
+              let avgY = 0;
+              if (finalStroke.snappedShape) {
+                avgY = (finalStroke.snappedShape.y1 + finalStroke.snappedShape.y2) / 2;
+              } else {
+                avgY =
+                  finalStroke.points.reduce((acc, p) => acc + p.y, 0) /
+                  Math.max(1, finalStroke.points.length);
+              }
+
+              const deltaY = avgY < targetY ? Math.min(5, targetY - avgY) : 0;
               const matchedFrame = framesByIdRef.current.get(matchedPageId);
               const textAnchor =
                 matchedFrame?.contentKind === "block-ir"
-                  ? buildTextRangeAnchor(matchedPageId, circleMatch, 0)
+                  ? buildTextRangeAnchor(matchedPageId, underlineMatch, UNDERLINE_CLEARANCE_PX)
                   : undefined;
-              if (textAnchor && !finalStroke.anchor) {
-                finalStroke = { ...finalStroke, anchor: textAnchor };
-              }
+
+              finalStroke = {
+                ...finalStroke,
+                opacity: UNDERLINE_OPACITY,
+                anchor: textAnchor ?? finalStroke.anchor,
+                points:
+                  deltaY > 0
+                    ? finalStroke.points.map((p) => ({ ...p, y: p.y + deltaY }))
+                    : finalStroke.points,
+                snappedShape:
+                  finalStroke.snappedShape && deltaY > 0
+                    ? {
+                        ...finalStroke.snappedShape,
+                        y1: finalStroke.snappedShape.y1 + deltaY,
+                        y2: finalStroke.snappedShape.y2 + deltaY,
+                      }
+                    : finalStroke.snappedShape,
+              };
+
               capturedHighlight = {
                 id: makeId("hl"),
                 pageId: matchedPageId,
-                rects: circleMatch.rects,
-                exactText: circleMatch.exactText,
-                contextBefore: circleMatch.contextBefore,
-                contextAfter: circleMatch.contextAfter,
-                source: "pen-circle",
+                rects: underlineMatch.rects,
+                exactText: underlineMatch.exactText,
+                contextBefore: underlineMatch.contextBefore,
+                contextAfter: underlineMatch.contextAfter,
+                source: "pen-underline",
                 linkedStrokeIds: [finalStroke.id],
                 color: finalStroke.color,
                 anchor: textAnchor,
