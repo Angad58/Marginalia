@@ -988,7 +988,7 @@ export const BlockDocumentView: React.FC<BlockDocumentViewProps> = React.memo(
       return layoutRegistry.observePage(pageId, frameRoot);
     }, [layoutRegistry, pageId]);
 
-    // Sync disclosure/tab visibility state & remeasure blocks synchronously on layout-affecting props
+    // Sync disclosure/tab visibility state & remeasure blocks synchronously + next frame on layout-affecting props
     useEffect(() => {
       if (!layoutRegistry) return;
       layoutRegistry.setPageVisibilityState(
@@ -998,6 +998,17 @@ export const BlockDocumentView: React.FC<BlockDocumentViewProps> = React.memo(
         activeTabs,
       );
       layoutRegistry.remeasurePage(pageId);
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(() => {
+              layoutRegistry.remeasurePage(pageId);
+            })
+          : null;
+      return () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
     }, [activeTabs, layoutRegistry, openDisclosures, pageId, visibleBlocks]);
 
     // Observe intrinsic height of .mg-block-doc-inner on initial mount + every layout change
@@ -1076,7 +1087,7 @@ export const BlockDocumentView: React.FC<BlockDocumentViewProps> = React.memo(
         className="mg-block-doc"
         style={{
           width: frameWidth ? `${frameWidth}px` : undefined,
-          minHeight: frameHeight ? `${frameHeight}px` : undefined,
+          minHeight: "240px",
         }}
       >
         <div ref={innerRef} className="mg-block-doc-inner">

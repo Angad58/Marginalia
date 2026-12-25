@@ -361,7 +361,18 @@ export class BlockLayoutRegistry {
   private pageBoxes = new Map<string, Map<string, BlockBox>>();
   private blockElements = new Map<string, Map<string, HTMLElement>>();
   private blockOrderByPage = new Map<string, string[]>();
-  private spanCache = new Map<string, { width: number; spans: BlockWordSpan[] }>();
+  /** Block-local word spans cached by (width, height); materialized with live (box.x, box.y) so dropdown expand/collapse NEVER drifts */
+  private spanCache = new Map<
+    string,
+    {
+      width: number;
+      height: number;
+      localSpans: BlockWordSpan[];
+      lastX: number;
+      lastY: number;
+      materialized: BlockWordSpan[];
+    }
+  >();
   private pageVisibility = new Map<string, PageVisibilityEntry>();
   private observers = new Map<
     string,
@@ -546,7 +557,10 @@ export class BlockLayoutRegistry {
 
       const spanKey = `${pageId}:${blockId}`;
       const cached = this.spanCache.get(spanKey);
-      if (cached && Math.abs(cached.width - width) >= 0.5) {
+      if (
+        cached &&
+        (Math.abs(cached.width - width) >= 0.5 || Math.abs(cached.height - height) >= 0.5)
+      ) {
         this.spanCache.delete(spanKey);
       }
     });
@@ -633,8 +647,30 @@ export class BlockLayoutRegistry {
 
     const cacheKey = `${pageId}:${blockId}`;
     const cached = this.spanCache.get(cacheKey);
-    if (cached && Math.abs(cached.width - box.width) < 0.5) {
-      return cached.spans;
+    if (
+      cached &&
+      Math.abs(cached.width - box.width) < 0.5 &&
+      Math.abs(cached.height - box.height) < 0.5
+    ) {
+      if (
+        Math.abs(cached.lastX - box.x) < 0.5 &&
+        Math.abs(cached.lastY - box.y) < 0.5
+      ) {
+        return cached.materialized;
+      }
+      const rematerialized = cached.localSpans.map((s) => ({
+        ...s,
+        rect: {
+          x: s.rect.x + box.x,
+          y: s.rect.y + box.y,
+          width: s.rect.width,
+          height: s.rect.height,
+        },
+      }));
+      cached.lastX = box.x;
+      cached.lastY = box.y;
+      cached.materialized = rematerialized;
+      return rematerialized;
     }
 
     const rootEl = this.pageRoots.get(pageId);
@@ -646,12 +682,21 @@ export class BlockLayoutRegistry {
 
     const { segments } = collectBlockTextSegments(blockEl);
     if (segments.length === 0) {
-      this.spanCache.set(cacheKey, { width: box.width, spans: [] });
-      return [];
+      const empty: BlockWordSpan[] = [];
+      this.spanCache.set(cacheKey, {
+        width: box.width,
+        height: box.height,
+        localSpans: empty,
+        lastX: box.x,
+        lastY: box.y,
+        materialized: empty,
+      });
+      return empty;
     }
 
     const range = ownerDoc.createRange();
-    const spans: BlockWordSpan[] = [];
+    const localSpans: BlockWordSpan[] = [];
+    const pageSpans: BlockWordSpan[] = [];
     let localIndex = 0;
 
     for (let i = 0; i < segments.length; i++) {
@@ -665,20 +710,42 @@ export class BlockLayoutRegistry {
         range.setEnd(seg.node, wordEndInNode);
         const rects = measureRangeRectsRelativeToRoot(range, rootEl);
         for (let r = 0; r < rects.length; r++) {
-          spans.push({
+          const pageRect = rects[r]!;
+          const idx = localIndex++;
+          localSpans.push({
             blockId,
             charStart: seg.startOffset + wordStartInNode,
             charEnd: seg.startOffset + wordEndInNode,
             text: match[0],
-            rect: rects[r]!,
-            index: localIndex++,
+            rect: {
+              x: pageRect.x - box.x,
+              y: pageRect.y - box.y,
+              width: pageRect.width,
+              height: pageRect.height,
+            },
+            index: idx,
+          });
+          pageSpans.push({
+            blockId,
+            charStart: seg.startOffset + wordStartInNode,
+            charEnd: seg.startOffset + wordEndInNode,
+            text: match[0],
+            rect: pageRect,
+            index: idx,
           });
         }
       }
     }
 
-    this.spanCache.set(cacheKey, { width: box.width, spans });
-    return spans;
+    this.spanCache.set(cacheKey, {
+      width: box.width,
+      height: box.height,
+      localSpans,
+      lastX: box.x,
+      lastY: box.y,
+      materialized: pageSpans,
+    });
+    return pageSpans;
   }
 
   getPageWordSpans(pageId: string): BlockWordSpan[] {

@@ -737,4 +737,56 @@ describe("BlockLayoutRegistry", () => {
       collapsedHostBlockId: "d-outer",
     });
   });
+
+  it("resets cached word spans to exact y after expanding and collapsing a disclosure (zero downward drift)", () => {
+    const doc = new MockDocument();
+    const root = new MockElement("div", doc);
+    doc.rootEl = root;
+    root.offsetWidth = 760;
+    root.offsetHeight = 900;
+    root.setClientRect({ left: 0, top: 0, width: 760, height: 900 });
+
+    const disc = new MockElement("div", doc);
+    disc.setAttribute("data-mg-block-id", "d-1");
+    disc.offsetParent = root;
+    disc.offsetLeft = 60;
+    disc.offsetTop = 80;
+    disc.offsetWidth = 640;
+    disc.offsetHeight = 40;
+
+    const pBelow = new MockElement("div", doc);
+    pBelow.setAttribute("data-mg-block-id", "p-below");
+    pBelow.offsetParent = root;
+    pBelow.offsetLeft = 60;
+    pBelow.offsetTop = 140;
+    pBelow.offsetWidth = 640;
+    pBelow.offsetHeight = 32;
+    const textNode = new MockTextNode("Highlight target phrase");
+    pBelow.appendChild(textNode);
+
+    root.appendChild(disc);
+    root.appendChild(pBelow);
+
+    const registry = new BlockLayoutRegistry();
+    registry.observePage("p1", root as unknown as HTMLElement);
+
+    // 1. Initial collapsed measurement (localY = offsetTop + 4 = 144)
+    const before = registry.getBlockWordSpans("p1", "p-below");
+    expect(before.length).toBe(3);
+    expect(before[0]!.rect.y).toBe(144);
+
+    // 2. Expand disclosure -> p-below shifts down +240px at identical width
+    disc.offsetHeight = 280;
+    pBelow.offsetTop = 380;
+    registry.remeasurePage("p1");
+    const expanded = registry.getBlockWordSpans("p1", "p-below");
+    expect(expanded[0]!.rect.y).toBe(384);
+
+    // 3. Collapse disclosure -> p-below returns to 140px at identical width (must NOT stay stuck at 384!)
+    disc.offsetHeight = 40;
+    pBelow.offsetTop = 140;
+    registry.remeasurePage("p1");
+    const collapsed = registry.getBlockWordSpans("p1", "p-below");
+    expect(collapsed[0]!.rect.y).toBe(144);
+  });
 });
