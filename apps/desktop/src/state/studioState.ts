@@ -47,6 +47,8 @@ export const GRID_PEN_COLORS: InkPreset[] = [
   { color: "#64748B", label: "Graphite Slate" },
 ];
 
+export const DEFAULT_HIGHLIGHTER_SIZE = 18;
+
 export const HIGHLIGHTER_SWATCHES: InkPreset[] = [
   { color: "#F6D55C", label: "Warm Butter" },
   { color: "#8EDBB8", label: "Mint Wash" },

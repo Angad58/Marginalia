@@ -16,6 +16,7 @@ import {
   Undo2,
 } from "lucide-react";
 import {
+  DEFAULT_HIGHLIGHTER_SIZE,
   GRID_HIGHLIGHTER_COLORS,
   GRID_PEN_COLORS,
   HIGHLIGHTER_SWATCHES,
@@ -42,6 +43,8 @@ interface FloatingToolPillProps {
   onSelectColor: (color: string) => void;
   strokeSize: number;
   onChangeSize: (size: number) => void;
+  highlighterSize?: number;
+  onChangeHighlighterSize?: (size: number) => void;
   freehandHighlighter: boolean;
   onToggleFreehandHighlighter: () => void;
   freehandPen: boolean;
@@ -71,6 +74,8 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   onSelectColor,
   strokeSize,
   onChangeSize,
+  highlighterSize,
+  onChangeHighlighterSize,
   freehandHighlighter,
   onToggleFreehandHighlighter,
   freehandPen,
@@ -84,12 +89,23 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
   dockEdge,
   onChangeDockEdge,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"none" | "pencil" | "eraser" | "color" | "settings">("none");
+  const [openMenu, setOpenMenu] = useState<
+    "none" | "pencil" | "highlighter" | "eraser" | "color" | "settings"
+  >("none");
+  const [localHighlighterSize, setLocalHighlighterSize] = useState<number>(
+    highlighterSize ?? DEFAULT_HIGHLIGHTER_SIZE,
+  );
   const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
   const dragPointerId = useRef<number | null>(null);
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverCloseTimer = useRef<number | null>(null);
   const longPressTimer = useRef<number | null>(null);
+
+  const effectiveHighlighterSize = highlighterSize ?? localHighlighterSize;
+  const handleHighlighterSizeChange = (nextSize: number) => {
+    setLocalHighlighterSize(nextSize);
+    onChangeHighlighterSize?.(nextSize);
+  };
 
   const isHighlighter = activeTool === "highlighter";
   const quickFour = isHighlighter ? HIGHLIGHTER_SWATCHES.slice(0, 4) : STATIC_PEN_COLORS.slice(0, 4);
@@ -146,6 +162,37 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       longPressTimer.current = window.setTimeout(() => {
         longPressOpenedRef.current = true;
         setOpenMenu("pencil");
+      }, 150);
+    }
+  };
+
+  const handleHighlighterMouseEnter = () => {
+    clearHoverTimers();
+    hoverOpenTimer.current = window.setTimeout(() => {
+      setOpenMenu("highlighter");
+    }, 40);
+  };
+
+  const handleHighlighterMouseLeave = () => {
+    clearHoverTimers();
+    hoverCloseTimer.current = window.setTimeout(() => {
+      setOpenMenu((curr) => (curr === "highlighter" ? "none" : curr));
+    }, 180);
+  };
+
+  const handleHighlighterPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    longPressOpenedRef.current = false;
+    if (e.button === 2 || (e.pointerType === "pen" && (e.buttons & 2) !== 0)) {
+      e.preventDefault();
+      clearLongPress();
+      setOpenMenu((curr) => (curr === "highlighter" ? "none" : "highlighter"));
+      return;
+    }
+    if (e.pointerType === "pen" || e.pointerType === "touch") {
+      clearLongPress();
+      longPressTimer.current = window.setTimeout(() => {
+        longPressOpenedRef.current = true;
+        setOpenMenu("highlighter");
       }, 150);
     }
   };
@@ -353,19 +400,114 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
               </span>
               <kbd className="more-tool-kbd">2</kbd>
             </button>
+
+            <div className="popover-row" style={{ marginTop: 4, padding: "2px 4px 0" }}>
+              <span>Stroke Weight</span>
+              <strong>{strokeSize.toFixed(1)} px</strong>
+            </div>
+            <input
+              type="range"
+              min={1.4}
+              max={8}
+              step={0.2}
+              value={strokeSize}
+              className="popover-slider"
+              aria-label="Stroke weight"
+              onChange={(e) => onChangeSize(Number(e.target.value))}
+            />
+
+            <label
+              className="popover-toggle"
+              style={{ padding: "2px 4px" }}
+              title="Hold-to-snap straight underlines is ON by default. Check for raw freehand only."
+            >
+              <span>Disable Pencil Hold-to-Snap</span>
+              <input
+                type="checkbox"
+                checked={freehandPen}
+                onChange={onToggleFreehandPen}
+              />
+            </label>
           </div>
         )}
       </div>
 
-      <button
-        type="button"
-        className={`tool-btn ${activeTool === "highlighter" ? "tool-btn--active" : ""}`}
-        title="Line-Aware Highlighter (H)"
-        aria-pressed={activeTool === "highlighter"}
-        onClick={() => selectToolAndClose("highlighter")}
+      {/* Dedicated Highlighter tool with independent thickness & snap popover */}
+      <div
+        className="pencil-tool-anchor"
+        onMouseEnter={handleHighlighterMouseEnter}
+        onMouseLeave={handleHighlighterMouseLeave}
       >
-        <Highlighter size={17} />
-      </button>
+        <button
+          type="button"
+          className={`tool-btn ${activeTool === "highlighter" ? "tool-btn--active" : ""}`}
+          title={`${freehandHighlighter ? "Freehand Highlighter" : "Line-Aware Highlighter"} (H) — Tap again, hover, right-click, or hold for thickness & snap`}
+          aria-pressed={activeTool === "highlighter"}
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "highlighter"}
+          onClick={() => {
+            if (longPressOpenedRef.current) {
+              longPressOpenedRef.current = false;
+              return;
+            }
+            if (activeTool === "highlighter") {
+              setOpenMenu((curr) => (curr === "highlighter" ? "none" : "highlighter"));
+            } else {
+              onSelectTool("highlighter");
+            }
+          }}
+          onPointerDown={handleHighlighterPointerDown}
+          onPointerUp={clearLongPress}
+          onPointerCancel={clearLongPress}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setOpenMenu((curr) => (curr === "highlighter" ? "none" : "highlighter"));
+          }}
+        >
+          <Highlighter size={17} />
+          <span className="tool-mode-corner-dot" />
+        </button>
+
+        {openMenu === "highlighter" && (
+          <div
+            className="ink-popover pencil-mode-popover"
+            role="menu"
+            aria-label="Highlighter settings"
+            onMouseEnter={clearHoverTimers}
+            onMouseLeave={handleHighlighterMouseLeave}
+          >
+            <div className="popover-section-label">Highlighter</div>
+
+            <div className="popover-row" style={{ marginTop: 2, padding: "2px 4px 0" }}>
+              <span>Highlighter Thickness</span>
+              <strong>{Math.round(effectiveHighlighterSize)} px</strong>
+            </div>
+            <input
+              type="range"
+              min={12}
+              max={34}
+              step={1}
+              value={effectiveHighlighterSize}
+              className="popover-slider"
+              aria-label="Highlighter thickness"
+              onChange={(e) => handleHighlighterSizeChange(Number(e.target.value))}
+            />
+
+            <label
+              className="popover-toggle"
+              style={{ padding: "2px 4px" }}
+              title="Line-aware word snapping is ON by default. Check to draw freehand highlighter instead."
+            >
+              <span>Freehand Highlighter (no snap)</span>
+              <input
+                type="checkbox"
+                checked={freehandHighlighter}
+                onChange={onToggleFreehandHighlighter}
+              />
+            </label>
+          </div>
+        )}
+      </div>
 
       <button
         type="button"
@@ -529,7 +671,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       <button
         type="button"
         className={`tool-btn ${openMenu === "settings" ? "tool-btn--active" : ""}`}
-        title="Stroke weight & snap settings"
+        title="HP Pen & input settings"
         aria-expanded={openMenu === "settings"}
         onClick={() => setOpenMenu((m) => (m === "settings" ? "none" : "settings"))}
       >
@@ -569,45 +711,7 @@ export const FloatingToolPill: React.FC<FloatingToolPillProps> = ({
       )}
 
       {openMenu === "settings" && (
-        <div className="ink-popover" role="dialog" aria-label="Ink & HP Pen Settings">
-          <div className="popover-row">
-            <span>Stroke Weight</span>
-            <strong>{strokeSize.toFixed(1)} px</strong>
-          </div>
-          <input
-            type="range"
-            min={1.4}
-            max={8}
-            step={0.2}
-            value={strokeSize}
-            className="popover-slider"
-            onChange={(e) => onChangeSize(Number(e.target.value))}
-          />
-
-          <label
-            className="popover-toggle"
-            title="Line-aware word snapping is ON by default. Check to draw freehand highlighter instead."
-          >
-            <span>Freehand Highlighter (no snap)</span>
-            <input
-              type="checkbox"
-              checked={freehandHighlighter}
-              onChange={onToggleFreehandHighlighter}
-            />
-          </label>
-
-          <label
-            className="popover-toggle"
-            title="Hold-to-snap straight underlines is ON by default. Check for raw freehand only."
-          >
-            <span>Disable Pencil Hold-to-Snap</span>
-            <input
-              type="checkbox"
-              checked={freehandPen}
-              onChange={onToggleFreehandPen}
-            />
-          </label>
-
+        <div className="ink-popover" role="dialog" aria-label="HP Pen & Input Settings">
           <div className="popover-row">
             <span>HP Pen Side Button</span>
             <button

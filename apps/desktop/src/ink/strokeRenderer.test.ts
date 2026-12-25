@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import type { BlockLayoutContext, InkStroke, PageFrame, TextHighlight } from "@marginalia/shared";
 import {
   computeInkLayerGpuTransform,
+  DEFAULT_HIGHLIGHTER_WIDTH,
   drawInkStroke,
   drawTextHighlight,
   getStrokeWorldBounds,
   hitTestStroke,
   INK_OVERSCAN_PX,
   renderCommittedAnnotations,
+  resolveHighlighterWidth,
 } from "./strokeRenderer";
 
 describe("GPU Overscanned Ink Layer Transform", () => {
@@ -354,5 +356,188 @@ describe("BlockLayoutContext integration in strokeRenderer", () => {
     const arrowBounds = getStrokeWorldBounds(arrow, framesById, reflowedCtx);
     expect(arrowBounds).not.toBeNull();
     expect(arrowBounds!.y + arrowBounds!.height).toBeGreaterThanOrEqual(458);
+  });
+});
+
+describe("Highlighter decoupling from graphite strokeSize", () => {
+  const emptyFrames = new Map<string, PageFrame>();
+
+  function makeMockCtx() {
+    return {
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      globalCompositeOperation: "source-over",
+      globalAlpha: 1,
+      fillStyle: "#000",
+      strokeStyle: "#000",
+      lineWidth: 1,
+      lineCap: "round",
+      lineJoin: "round",
+    } as unknown as CanvasRenderingContext2D;
+  }
+
+  it("exports DEFAULT_HIGHLIGHTER_WIDTH = 18 and clamps explicit widths cleanly to [12, 34]", () => {
+    expect(DEFAULT_HIGHLIGHTER_WIDTH).toBe(18);
+    // Legacy graphite pencil sizes (< 10) fall back to 18px wash rather than thin lines
+    expect(resolveHighlighterWidth(1.4)).toBe(18);
+    expect(resolveHighlighterWidth(3.0)).toBe(18);
+    expect(resolveHighlighterWidth(8)).toBe(18);
+    expect(resolveHighlighterWidth(Number.NaN)).toBe(18);
+    // Explicit highlighter sizes clamp to [12, 34] without * 2.35 multiplication
+    expect(resolveHighlighterWidth(10)).toBe(12);
+    expect(resolveHighlighterWidth(12)).toBe(12);
+    expect(resolveHighlighterWidth(18)).toBe(18);
+    expect(resolveHighlighterWidth(26)).toBe(26);
+    expect(resolveHighlighterWidth(34)).toBe(34);
+    expect(resolveHighlighterWidth(48)).toBe(34);
+  });
+
+  it("renders snapped highlighter strokes as a crisp translucent flat-chisel wash while keeping pencil/fine-pen tied to stroke.size", () => {
+    const legacyHighlighter: InkStroke = {
+      id: "hl-snap-legacy",
+      space: "world",
+      tool: "highlighter",
+      color: "#F6D55C",
+      size: 2.0,
+      opacity: 0.36,
+      points: [{ x: 10, y: 50, pressure: 0.5, tiltX: 0, tiltY: 0, t: 0 }],
+      snappedShape: { kind: "line", x1: 10, y1: 50, x2: 210, y2: 50 },
+      createdAt: "2026-12-25T00:00:00.000Z",
+    };
+
+    const lightCtx = makeMockCtx();
+    drawInkStroke(lightCtx, legacyHighlighter, emptyFrames, "light");
+    expect(lightCtx.globalCompositeOperation).toBe("multiply");
+    expect(lightCtx.globalAlpha).toBeCloseTo(0.36, 4);
+    expect(lightCtx.lineWidth).toBe(DEFAULT_HIGHLIGHTER_WIDTH);
+    expect(lightCtx.lineCap).toBe("butt");
+    expect(lightCtx.stroke).toHaveBeenCalledTimes(1);
+
+    const wideHighlighter: InkStroke = {
+      ...legacyHighlighter,
+      id: "hl-snap-wide",
+      size: 26,
+      opacity: 0.9,
+    };
+    const darkCtx = makeMockCtx();
+    drawInkStroke(darkCtx, wideHighlighter, emptyFrames, "dark");
+    expect(darkCtx.globalCompositeOperation).toBe("screen");
+    expect(darkCtx.globalAlpha).toBeLessThanOrEqual(0.3);
+    expect(darkCtx.lineWidth).toBe(26);
+    expect(darkCtx.lineCap).toBe("butt");
+
+    const finePen: InkStroke = {
+      ...legacyHighlighter,
+      id: "pen-snap",
+      tool: "fine-pen",
+      size: 4.0,
+      opacity: 0.9,
+    };
+    const penCtx = makeMockCtx();
+    drawInkStroke(penCtx, finePen, emptyFrames, "light");
+    expect(penCtx.globalCompositeOperation).toBe("source-over");
+    expect(penCtx.lineWidth).toBeCloseTo(4.0 * 0.62, 5);
+    expect(penCtx.lineCap).toBe("round");
+
+    const graphitePencil: InkStroke = {
+      ...legacyHighlighter,
+      id: "pencil-snap",
+      tool: "pencil",
+      size: 4.0,
+      opacity: 0.85,
+    };
+    const pencilCtx = makeMockCtx();
+    drawInkStroke(pencilCtx, graphitePencil, emptyFrames, "light");
+    expect(pencilCtx.globalCompositeOperation).toBe("source-over");
+    expect(pencilCtx.lineWidth).toBeCloseTo(4.0 * 0.86, 5);
+    expect(pencilCtx.lineCap).toBe("round");
+  });
+
+  it("renders freehand highlighter strokes as a flat-chisel wash decoupled from graphite strokeSize", () => {
+    class MockPath2D {
+      ys: number[] = [];
+      moveTo(_x: number, y: number) {
+        this.ys.push(y);
+      }
+      quadraticCurveTo(_cpx: number, cpy: number, _x: number, y: number) {
+        this.ys.push(cpy, y);
+      }
+      closePath() {}
+    }
+
+    const originalPath2D = globalThis.Path2D;
+    globalThis.Path2D = MockPath2D as unknown as typeof Path2D;
+    try {
+      const horizontalPoints = [
+        { x: 20, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 0 },
+        { x: 80, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 10 },
+        { x: 140, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 20 },
+        { x: 200, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 30 },
+      ];
+
+      const legacyHighlighter: InkStroke = {
+        id: "hl-free-legacy",
+        space: "world",
+        tool: "highlighter",
+        color: "#F6D55C",
+        size: 1.8, // tiny graphite size must still render as full 18px wash
+        opacity: 0.36,
+        points: horizontalPoints,
+        createdAt: "2026-12-25T00:00:00.000Z",
+      };
+
+      const explicitHighlighter: InkStroke = {
+        ...legacyHighlighter,
+        id: "hl-free-28",
+        size: 28,
+      };
+
+      const graphitePencil: InkStroke = {
+        ...legacyHighlighter,
+        id: "pencil-free-1.8",
+        tool: "pencil",
+        color: "#1F2328",
+        size: 1.8,
+        opacity: 0.85,
+      };
+
+      const measureStrokeHeight = (stroke: InkStroke, ctx: CanvasRenderingContext2D) => {
+        drawInkStroke(ctx, stroke, emptyFrames, "light", false);
+        expect(ctx.fill).toHaveBeenCalledTimes(1);
+        const path = (ctx.fill as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as MockPath2D;
+        return Math.max(...path.ys) - Math.min(...path.ys);
+      };
+
+      const legacyCtx = makeMockCtx();
+      const legacyHeight = measureStrokeHeight(legacyHighlighter, legacyCtx);
+      expect(legacyCtx.globalCompositeOperation).toBe("multiply");
+      expect(legacyCtx.globalAlpha).toBeCloseTo(0.36, 4);
+      // Should be ~18px wash (never thin like 1.8 * 2.35 = 4.23px)
+      expect(legacyHeight).toBeGreaterThanOrEqual(15);
+      expect(legacyHeight).toBeLessThanOrEqual(21);
+
+      const explicitCtx = makeMockCtx();
+      const explicitHeight = measureStrokeHeight(explicitHighlighter, explicitCtx);
+      // Directly uses 28px (never multiplied by 2.35 -> 65.8px)
+      expect(explicitHeight).toBeGreaterThanOrEqual(24);
+      expect(explicitHeight).toBeLessThanOrEqual(31);
+
+      const pencilCtx = makeMockCtx();
+      const pencilHeight = measureStrokeHeight(graphitePencil, pencilCtx);
+      expect(pencilCtx.globalCompositeOperation).toBe("source-over");
+      expect(pencilHeight).toBeLessThan(4);
+    } finally {
+      globalThis.Path2D = originalPath2D;
+    }
   });
 });
