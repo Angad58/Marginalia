@@ -179,7 +179,9 @@ function measureAvailableBarBudget(
     outerBudget = Math.max(0, maxWidthPx);
   } else {
     const parent = barEl.parentElement;
-    const cssMaxWidth = parseFloat(barStyle.maxWidth);
+    // Only honor pixel max-width values; `parseFloat("100%")` would erroneously clamp to 100px!
+    const rawMaxWidth = barStyle.maxWidth?.trim() ?? "";
+    const cssMaxWidth = rawMaxWidth.endsWith("px") ? parseFloat(rawMaxWidth) : NaN;
     const maxCap = Number.isFinite(cssMaxWidth) && cssMaxWidth > 0 ? cssMaxWidth : Infinity;
 
     if (parent) {

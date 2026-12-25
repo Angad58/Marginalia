@@ -351,16 +351,30 @@ export function App() {
     }
     return DEFAULT_PAPER_BG_CONFIG;
   });
-  const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
+  const [minimapUserOverride, setMinimapUserOverride] = useState<boolean | null>(() => {
     try {
-      const saved = localStorage.getItem("marginalia.minimapOpen.v1");
+      const saved = localStorage.getItem("marginalia.minimapOverride.v1");
       if (saved === "true") return true;
       if (saved === "false") return false;
     } catch {
       // Ignore
     }
-    return typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+    return null;
   });
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const minimapOpen = minimapUserOverride !== null ? minimapUserOverride : viewportWidth >= 1200;
+  const toggleMinimapOpen = useCallback(() => {
+    const next = !minimapOpen;
+    setMinimapUserOverride(next);
+    try {
+      localStorage.setItem("marginalia.minimapOverride.v1", String(next));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [minimapOpen]);
+  const [bookmarkMenuOpen, setBookmarkMenuOpen] = useState<boolean>(false);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const bookmarksRef = useRef<BookmarkEntry[]>(bookmarks);
   bookmarksRef.current = bookmarks;
@@ -449,12 +463,10 @@ export function App() {
   }, [paperBg, themeFamily, appearance]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem("marginalia.minimapOpen.v1", String(minimapOpen));
-    } catch {
-      // Ignore storage errors
-    }
-  }, [minimapOpen]);
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [penDetected, setPenDetected] = useState<boolean>(false);
   const [statusHint, setStatusHint] = useState<string | null>(null);
 
@@ -3533,23 +3545,12 @@ export function App() {
               {
                 id: "bookmark",
                 label: "Bookmark",
-                title: `Bookmarks — auto-saves spot (Page ${currentReadingPage.pageNumber})`,
+                title: `Bookmarks — auto-saves spot (Page ${currentReadingPage.pageNumber}); click to add detailed bookmark`,
                 priority: 85,
-                active: manualBookmarkCount > 0,
+                active: bookmarkMenuOpen || manualBookmarkCount > 0,
                 badge: manualBookmarkCount > 0 ? manualBookmarkCount : undefined,
                 icon: <BookOpen size={14} />,
-                onClick: () =>
-                  handleSaveManualBookmark(`Page ${currentReadingPage.pageNumber}`, ""),
-                renderCustomInline: () => (
-                  <BookmarkPopover
-                    bookmarks={bookmarks}
-                    currentPageNumber={currentReadingPage.pageNumber}
-                    currentZoomPercent={Math.round(camera.scale * 100)}
-                    onSaveManualBookmark={handleSaveManualBookmark}
-                    onJumpToBookmark={handleJumpToBookmark}
-                    onDeleteBookmark={handleDeleteBookmark}
-                  />
-                ),
+                onClick: () => setBookmarkMenuOpen((v) => !v),
               },
               {
                 id: "pan-lock",
@@ -3580,7 +3581,7 @@ export function App() {
                 priority: 75,
                 active: minimapOpen,
                 icon: <MapIcon size={14} />,
-                onClick: () => setMinimapOpen((v) => !v),
+                onClick: toggleMinimapOpen,
               },
               {
                 id: "board-mode",
@@ -3963,8 +3964,20 @@ export function App() {
             pulsingBlockId={pulsingBlockId}
           />
 
+          <BookmarkPopover
+            dialogOnly
+            open={bookmarkMenuOpen}
+            onOpenChange={setBookmarkMenuOpen}
+            bookmarks={bookmarks}
+            currentPageNumber={currentReadingPage.pageNumber}
+            currentZoomPercent={Math.round(camera.scale * 100)}
+            onSaveManualBookmark={handleSaveManualBookmark}
+            onJumpToBookmark={handleJumpToBookmark}
+            onDeleteBookmark={handleDeleteBookmark}
+          />
+
           {/* VS Code-style Top-Right Document Minimap Preview Pane */}
-          {minimapOpen && frames.length > 0 && (
+          {minimapOpen && frames.length > 0 && !(drawerOpen && viewportWidth < 1560) && (
             <DocumentMinimap
               frames={frames}
               camera={camera}
