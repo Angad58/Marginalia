@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>Clip to Marginalia</title>
+    <title>Capture to Marginalia</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -15,40 +15,12 @@
         <span id="status-badge" class="status-badge status-badge--checking">Checking…</span>
       </header>
 
-      <section class="mode-section">
-        <div class="section-label">Capture Style</div>
-        <label class="mode-option">
-          <input type="radio" name="captureMode" value="exact" checked />
-          <span class="mode-text">
-            <strong>Current Visual Snapshot</strong>
-            <span>Exact active view, fonts, layout &amp; theme</span>
-          </span>
-        </label>
-        <label class="mode-option">
-          <input type="radio" name="captureMode" value="clean-paper" />
-          <span class="mode-text">
-            <strong>Clean Paper Mode</strong>
-            <span>Strips sidebars into calm book typography</span>
-          </span>
-        </label>
-      </section>
-
-      <label class="clutter-toggle">
+      <label class="paginate-toggle">
         <input type="checkbox" id="auto-paginate" checked />
-        <span>Divide into clean pages (no cut paragraphs)</span>
+        <span>Divide into clean pages</span>
       </label>
 
-      <label class="clutter-toggle">
-        <input type="checkbox" id="expand-dropdowns" checked />
-        <span>Expand collapsed dropdowns &amp; accordions</span>
-      </label>
-
-      <label class="clutter-toggle">
-        <input type="checkbox" id="strip-clutter" />
-        <span>Extra Clutter / Ad Strip</span>
-      </label>
-
-      <button type="button" id="clip-btn" class="clip-btn">Clip to Marginalia</button>
+      <button type="button" id="clip-btn" class="clip-btn">Capture to Marginalia</button>
 
       <p id="feedback-msg" class="feedback-msg" aria-live="polite"></p>
     </div>

@@ -1,8 +1,10 @@
 import type {
+  BlockClipPayload,
   ClipPayload,
   DocumentMeta,
   InkStroke,
   MarginCallout,
+  MarginaliaBlockDocument,
   PageFrame,
   StickyNote,
   TextBoxNote,
@@ -21,6 +23,7 @@ export interface StoredDocumentBundle {
   viewState?: ViewState;
   pdfBytes?: Uint8Array;
   snapshotHtml?: string;
+  blockDoc?: MarginaliaBlockDocument;
 }
 
 export interface IncomingPdfClip {
@@ -114,10 +117,12 @@ export async function saveDocumentBundle(bundle: StoredDocumentBundle): Promise<
       highlightsJson: JSON.stringify(bundle.highlights, null, 2),
       calloutsJson: JSON.stringify(bundle.callouts ?? [], null, 2),
       stickiesJson: JSON.stringify(bundle.stickies ?? [], null, 2),
+      textBoxesJson: JSON.stringify(bundle.textBoxes ?? [], null, 2),
       viewStateJson: bundle.viewState ? JSON.stringify(bundle.viewState, null, 2) : null,
       deviceId,
       pdfBytes: bundle.pdfBytes ? Array.from(bundle.pdfBytes) : null,
       snapshotHtml: bundle.snapshotHtml ?? null,
+      blockDocJson: bundle.blockDoc ? JSON.stringify(bundle.blockDoc) : null,
     });
     return;
   }
@@ -145,9 +150,11 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         highlightsJson?: string | null;
         calloutsJson?: string | null;
         stickiesJson?: string | null;
+        textBoxesJson?: string | null;
         viewStateJson?: string | null;
         pdfBytes?: number[] | null;
         snapshotHtml?: string | null;
+        blockDocJson?: string | null;
       }>("load_document_bundle", { libraryDir, docId, deviceId });
 
       return {
@@ -157,9 +164,13 @@ export async function loadDocumentBundle(docId: string): Promise<StoredDocumentB
         highlights: raw.highlightsJson ? (JSON.parse(raw.highlightsJson) as TextHighlight[]) : [],
         callouts: raw.calloutsJson ? (JSON.parse(raw.calloutsJson) as MarginCallout[]) : [],
         stickies: raw.stickiesJson ? (JSON.parse(raw.stickiesJson) as StickyNote[]) : [],
+        textBoxes: raw.textBoxesJson ? (JSON.parse(raw.textBoxesJson) as TextBoxNote[]) : [],
         viewState: raw.viewStateJson ? (JSON.parse(raw.viewStateJson) as ViewState) : undefined,
         pdfBytes: raw.pdfBytes ? new Uint8Array(raw.pdfBytes) : undefined,
         snapshotHtml: raw.snapshotHtml ?? undefined,
+        blockDoc: raw.blockDocJson
+          ? (JSON.parse(raw.blockDocJson) as MarginaliaBlockDocument)
+          : undefined,
       };
     } catch {
       return null;
@@ -335,11 +346,13 @@ export function subscribeToIncomingClips(
   onHtmlClip: (payload: ClipPayload) => void,
   onPdfClip: (payload: IncomingPdfClip) => void,
   onClipStatus?: (status: ClipStatusEvent) => void,
+  onBlockClip?: (payload: BlockClipPayload) => void,
 ): () => void {
   if (isTauriRuntime()) {
     let unlistenHtml: (() => void) | null = null;
     let unlistenPdf: (() => void) | null = null;
     let unlistenStatus: (() => void) | null = null;
+    let unlistenBlocks: (() => void) | null = null;
     let disposed = false;
 
     import("@tauri-apps/api/event")
@@ -366,6 +379,13 @@ export function subscribeToIncomingClips(
             // Ignore malformed status
           }
         });
+        unlistenBlocks = await listen<string>("marginalia://clip-blocks", (ev) => {
+          try {
+            onBlockClip?.(JSON.parse(ev.payload) as BlockClipPayload);
+          } catch {
+            // Ignore malformed block clip
+          }
+        });
       })
       .catch(() => {
         // Ignore if event plugin unavailable
@@ -376,6 +396,7 @@ export function subscribeToIncomingClips(
       unlistenHtml?.();
       unlistenPdf?.();
       unlistenStatus?.();
+      unlistenBlocks?.();
     };
   }
 
@@ -406,6 +427,15 @@ export function subscribeToIncomingClips(
       onClipStatus?.(payload);
     } catch {
       // Ignore malformed status
+    }
+  });
+
+  es.addEventListener("clip-blocks", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent<string>).data) as BlockClipPayload;
+      onBlockClip?.(payload);
+    } catch {
+      // Ignore malformed block clip payload
     }
   });
 

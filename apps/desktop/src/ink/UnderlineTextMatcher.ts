@@ -1,4 +1,11 @@
-import type { InkPoint, InkStroke, Rect, TextHighlight } from "@marginalia/shared";
+import {
+  resolveHighlightRects,
+  type BlockLayoutContext,
+  type InkPoint,
+  type InkStroke,
+  type Rect,
+  type TextHighlight,
+} from "@marginalia/shared";
 
 export interface TextWordSpan {
   text: string;
@@ -13,6 +20,7 @@ export interface TextMatchResult {
   exactText: string;
   contextBefore: string;
   contextAfter: string;
+  matchedWords?: TextWordSpan[];
 }
 
 function segmentIntersectsRect(
@@ -185,9 +193,10 @@ export function matchLineAwareHighlight(
 
   if (matchedWords.length === 0) return null;
 
-  const rects = mergeWordRectsByLine(matchedWords);
-  const { exactText, contextBefore, contextAfter } = buildContextAround(words, matchedWords);
-  return { rects, exactText, contextBefore, contextAfter };
+  const orderedWords = [...matchedWords].sort((a, b) => a.index - b.index);
+  const rects = mergeWordRectsByLine(orderedWords);
+  const { exactText, contextBefore, contextAfter } = buildContextAround(words, orderedWords);
+  return { rects, exactText, contextBefore, contextAfter, matchedWords: orderedWords };
 }
 
 /**
@@ -247,9 +256,10 @@ export function matchPenUnderlineText(
 
   if (matched.length === 0) return null;
 
-  const rects = mergeWordRectsByLine(matched);
-  const { exactText, contextBefore, contextAfter } = buildContextAround(words, matched);
-  return { rects, exactText, contextBefore, contextAfter };
+  const orderedWords = [...matched].sort((a, b) => a.index - b.index);
+  const rects = mergeWordRectsByLine(orderedWords);
+  const { exactText, contextBefore, contextAfter } = buildContextAround(words, orderedWords);
+  return { rects, exactText, contextBefore, contextAfter, matchedWords: orderedWords };
 }
 
 /**
@@ -320,10 +330,17 @@ export function hitTestHighlight(
   frameX: number,
   frameY: number,
   radius: number,
+  layoutCtx?: BlockLayoutContext,
 ): boolean {
+  let rects = highlight.rects;
+  if (layoutCtx) {
+    const resolved = resolveHighlightRects(highlight, layoutCtx);
+    if (!resolved.visible) return false;
+    rects = resolved.rects;
+  }
   const lx = wx - frameX;
   const ly = wy - frameY;
-  for (const r of highlight.rects) {
+  for (const r of rects) {
     if (
       lx >= r.x - radius &&
       lx <= r.x + r.width + radius &&

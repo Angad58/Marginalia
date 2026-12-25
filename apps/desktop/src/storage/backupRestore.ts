@@ -2,6 +2,7 @@ import type {
   DocumentMeta,
   InkStroke,
   MarginCallout,
+  MarginaliaBlockDocument,
   PageFrame,
   StickyNote,
   TextBoxNote,
@@ -40,6 +41,7 @@ export interface SerializedDocumentBundle {
   viewState?: ViewState;
   pdfBase64?: string;
   snapshotHtml?: string;
+  blockDoc?: MarginaliaBlockDocument;
 }
 
 export interface MarginaliaBackupFile {
@@ -97,6 +99,7 @@ export function serializeBundleForBackup(bundle: StoredDocumentBundle): Serializ
         ? uint8ArrayToBase64(bundle.pdfBytes)
         : undefined,
     snapshotHtml: bundle.snapshotHtml,
+    blockDoc: bundle.blockDoc,
   };
 }
 
@@ -120,6 +123,10 @@ export function deserializeBundleFromBackup(
         ? base64ToUint8Array(serialized.pdfBase64)
         : undefined,
     snapshotHtml: typeof serialized.snapshotHtml === "string" ? serialized.snapshotHtml : undefined,
+    blockDoc:
+      serialized.blockDoc && typeof serialized.blockDoc === "object"
+        ? serialized.blockDoc
+        : undefined,
   };
 }
 

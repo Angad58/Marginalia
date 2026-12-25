@@ -3112,32 +3112,6 @@ body,
 
 /* Portrait / Narrow Laptop Rotation Fit */
 @media (max-width: 920px) {
-  .corner-bar {
-    top: 10px;
-    padding: 4px 6px;
-    gap: 4px;
-    max-width: calc(100vw - 20px);
-  }
-
-  .corner-bar--left {
-    left: 10px;
-    padding: 4px 8px 4px 6px;
-    gap: 6px;
-  }
-
-  .corner-bar--right {
-    right: 10px;
-    top: 56px;
-  }
-
-  .doc-switcher-trigger .doc-title {
-    max-width: 140px;
-  }
-
-  .chrome-btn span:not(.badge-count):not(.zoom-readout) {
-    display: none;
-  }
-
   .tool-pill--bottom {
     bottom: 12px;
     max-width: calc(100vw - 16px);

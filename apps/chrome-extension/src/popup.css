@@ -4,7 +4,7 @@
 
 body {
   margin: 0;
-  width: 310px;
+  width: 296px;
   background: #f5f2eb;
   color: #24211c;
   font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
@@ -70,68 +70,17 @@ body {
   color: #9e3220;
 }
 
-.section-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #726c62;
-  margin-bottom: 6px;
-}
-
-.mode-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mode-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  background: #fffdf8;
-  border: 1px solid rgba(78, 66, 48, 0.14);
-  cursor: pointer;
-}
-
-.mode-option:has(input:checked) {
-  border-color: #b84430;
-  box-shadow: 0 0 0 1px rgba(184, 68, 48, 0.25);
-}
-
-.mode-option input {
-  margin-top: 2px;
-  accent-color: #b84430;
-}
-
-.mode-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.mode-text strong {
-  font-size: 12.5px;
-}
-
-.mode-text span {
-  font-size: 11px;
-  color: #6b655c;
-}
-
-.clutter-toggle {
+.paginate-toggle {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: #46413a;
   padding: 2px 2px;
   cursor: pointer;
 }
 
-.clutter-toggle input {
+.paginate-toggle input {
   accent-color: #b84430;
 }
 
@@ -178,8 +127,7 @@ body {
   color: #215b41;
 }
 
-
-/* Button-to-Progress animation on Clip button */
+/* Button-to-Progress animation on Capture button */
 .clip-btn--loading {
   position: relative;
   overflow: hidden;

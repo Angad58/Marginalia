@@ -5,24 +5,35 @@ import {
   clampZoom,
   eraseStrokePartial,
   findPageAtWorldPoint,
-  hitTestStroke,
   pageLocalToWorld,
   recognizeQuickShape,
+  resolveHighlightRects,
+  resolveStrokeTransform,
   screenToWorld,
+  walkBlocks,
   worldToPageLocal,
   zoomCameraAtScreenPoint,
+  type BlockAnchor,
+  type BlockBox,
+  type BlockLayoutContext,
   type CameraState,
   type InkPoint,
   type InkStroke,
   type InkToolKind,
+  type MarginaliaBlockDocument,
   type PageFrame,
   type Rect,
+  type SpanEndpoint,
   type StickyNote,
   type TextBoxNote,
   type TextHighlight,
+  type TextRangeAnchor,
 } from "@marginalia/shared";
 import { StickyNoteLayer } from "../annotations/StickyNoteLayer";
 import { TextBoxLayer } from "../annotations/TextBoxLayer";
+import { BlockDocumentView } from "../documents/BlockDocumentView";
+import type { BlockWordSpan } from "../documents/blockLayoutMap";
+import { BlockLayoutRegistry } from "../documents/blockLayoutMap";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
 import { WebSnapshotView } from "../documents/WebSnapshotView";
@@ -32,6 +43,8 @@ import {
   computeInkLayerGpuTransform,
   drawInkStroke,
   drawTextHighlight,
+  getStrokeWorldBounds,
+  hitTestStroke,
   renderCommittedAnnotations,
 } from "../ink/strokeRenderer";
 import {
@@ -39,6 +52,7 @@ import {
   hitTestHighlight,
   matchLineAwareHighlight,
   matchPenUnderlineText,
+  type TextMatchResult,
   type TextWordSpan,
 } from "../ink/UnderlineTextMatcher";
 import { computeVelocityTilt, ScrollSettleGate } from "../motion/motionEngine";
@@ -101,6 +115,16 @@ interface ReadingCanvasProps {
   wordSpansMapRef?: React.MutableRefObject<Map<string, TextWordSpan[]>>;
   iframeRefsMapRef?: React.MutableRefObject<Map<string, HTMLIFrameElement>>;
   onUpdateFrameText?: (frameId: string, patch: { textTitle?: string; textBody?: string }) => void;
+  blockDoc?: MarginaliaBlockDocument;
+  openDisclosures?: Record<string, boolean>;
+  activeTabs?: Record<string, string>;
+  onToggleDisclosure?: (blockId: string) => void;
+  onSelectTab?: (tabsBlockId: string, tabId: string) => void;
+  onOpenExternalUrl?: (url: string) => void;
+  onJumpInternalBlock?: (targetBlockId: string) => void;
+  onMeasuredBlockPageHeight?: (pageId: string, height: number) => void;
+  blockLayoutRegistryRef?: React.MutableRefObject<BlockLayoutRegistry | null>;
+  pulsingBlockId?: string | null;
 }
 
 const PALM_REJECTION_WINDOW_MS = 380;
@@ -110,52 +134,21 @@ const QUICKSHAPE_STILL_PX = 5.5;
 const UNDERLINE_CLEARANCE_PX = 0.5;
 /** Increased translucency on text underlines so descenders stay readable */
 const UNDERLINE_OPACITY = 0.56;
+const MARGIN_ANCHOR_REACH_PX = 260;
+
+function isBlockWordSpan(span: TextWordSpan): span is BlockWordSpan {
+  const candidate = span as Partial<BlockWordSpan>;
+  return (
+    typeof candidate.blockId === "string" &&
+    typeof candidate.charStart === "number" &&
+    typeof candidate.charEnd === "number"
+  );
+}
 
 function makeId(prefix = "s"): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? `${prefix}-${crypto.randomUUID()}`
     : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function getStrokeWorldBounds(
-  stroke: InkStroke,
-  framesById: Map<string, PageFrame>,
-): Rect | null {
-  const frame = stroke.space === "page" && stroke.pageId ? framesById.get(stroke.pageId) : null;
-  const ox = frame?.x ?? 0;
-  const oy = frame?.y ?? 0;
-
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-
-  if (stroke.snappedShape) {
-    const s = stroke.snappedShape;
-    minX = Math.min(s.x1, s.x2) + ox;
-    maxX = Math.max(s.x1, s.x2) + ox;
-    minY = Math.min(s.y1, s.y2) + oy;
-    maxY = Math.max(s.y1, s.y2) + oy;
-  } else if (stroke.points.length > 0) {
-    for (const pt of stroke.points) {
-      const wx = pt.x + ox;
-      const wy = pt.y + oy;
-      if (wx < minX) minX = wx;
-      if (wx > maxX) maxX = wx;
-      if (wy < minY) minY = wy;
-      if (wy > maxY) maxY = wy;
-    }
-  } else {
-    return null;
-  }
-
-  const pad = Math.max(6, stroke.size * 1.6);
-  return {
-    x: minX - pad,
-    y: minY - pad,
-    width: Math.max(16, maxX - minX + pad * 2),
-    height: Math.max(14, maxY - minY + pad * 2),
-  };
 }
 
 export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
@@ -208,6 +201,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   wordSpansMapRef,
   iframeRefsMapRef,
   onUpdateFrameText,
+  blockDoc,
+  openDisclosures,
+  activeTabs,
+  onToggleDisclosure,
+  onSelectTab,
+  onOpenExternalUrl,
+  onJumpInternalBlock,
+  onMeasuredBlockPageHeight,
+  blockLayoutRegistryRef,
+  pulsingBlockId,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const worldLayerRef = useRef<HTMLDivElement | null>(null);
@@ -233,6 +236,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   const lastCameraCommitAtRef = useRef<number>(0);
   const lastPushedCameraRef = useRef<CameraState | null>(null);
   const wetRafRef = useRef<number | null>(null);
+  const partialEraseRafRef = useRef<number | null>(null);
 
   const framesRef = useRef(frames);
   framesRef.current = frames;
@@ -246,8 +250,34 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   pulsingHighlightIdRef.current = pulsingHighlightId;
   const onResizeFrameHeightRef = useRef(onResizeFrameHeight);
   onResizeFrameHeightRef.current = onResizeFrameHeight;
+  const onMeasuredBlockPageHeightRef = useRef(onMeasuredBlockPageHeight);
+  onMeasuredBlockPageHeightRef.current = onMeasuredBlockPageHeight;
+  const handleMeasuredBlockHeightStable = useCallback((pid: string, h: number) => {
+    if (onMeasuredBlockPageHeightRef.current) {
+      onMeasuredBlockPageHeightRef.current(pid, h);
+    } else {
+      onResizeFrameHeightRef.current?.(pid, h);
+    }
+  }, []);
   const onCameraChangeRef = useRef(onCameraChange);
   onCameraChangeRef.current = onCameraChange;
+
+  const localRegistryRef = useRef<BlockLayoutRegistry | null>(null);
+  const blockLayoutRegistry = useMemo(() => {
+    if (blockLayoutRegistryRef?.current) {
+      localRegistryRef.current = blockLayoutRegistryRef.current;
+      return blockLayoutRegistryRef.current;
+    }
+    if (!localRegistryRef.current) {
+      localRegistryRef.current = new BlockLayoutRegistry();
+    }
+    if (blockLayoutRegistryRef) {
+      blockLayoutRegistryRef.current = localRegistryRef.current;
+    }
+    return localRegistryRef.current;
+  }, [blockLayoutRegistryRef]);
+  const [layoutVersion, setLayoutVersion] = useState(0);
+  const suppressNextHandClickRef = useRef(false);
 
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -272,6 +302,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (inkRerasterTimerRef.current !== null) window.clearTimeout(inkRerasterTimerRef.current);
       if (cameraCommitTimerRef.current !== null) window.clearTimeout(cameraCommitTimerRef.current);
       if (wetRafRef.current !== null) window.cancelAnimationFrame(wetRafRef.current);
+      if (partialEraseRafRef.current !== null) window.cancelAnimationFrame(partialEraseRafRef.current);
     };
   }, []);
 
@@ -280,11 +311,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     pageId: string;
     anchorRect: Rect;
     highlight?: TextHighlight;
+    stroke?: InkStroke;
   } | null>(null);
   const recentTargetTimerRef = useRef<number | null>(null);
 
   const flashNoteTarget = useCallback(
-    (target: { pageId: string; anchorRect: Rect; highlight?: TextHighlight }) => {
+    (target: { pageId: string; anchorRect: Rect; highlight?: TextHighlight; stroke?: InkStroke }) => {
       setRecentNoteTarget(target);
       if (recentTargetTimerRef.current) window.clearTimeout(recentTargetTimerRef.current);
       recentTargetTimerRef.current = window.setTimeout(() => {
@@ -403,7 +435,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
 
   useEffect(() => {
     wordSpansByPageRef.current.clear();
-  }, [docSource, pdfDoc, snapshotHtml]);
+  }, [docSource, pdfDoc, snapshotHtml, blockDoc]);
 
   const handlePdfWordsExtracted = useCallback(
     (pageId: string, spans: TextWordSpan[]) => {
@@ -415,6 +447,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
 
   const getWordSpansForPage = useCallback(
     (pageId: string): TextWordSpan[] => {
+      const frame = framesByIdRef.current.get(pageId);
+      if (frame?.contentKind === "block-ir") {
+        const spans = blockLayoutRegistry.getPageWordSpans(pageId);
+        if (spans.length > 0) {
+          wordSpansMapRef?.current.set(pageId, spans);
+        }
+        return spans;
+      }
+
       const cached = wordSpansByPageRef.current.get(pageId);
       if (cached && cached.length > 0) return cached;
 
@@ -431,16 +472,24 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       }
       return [];
     },
-    [docSource, wordSpansMapRef],
+    [blockLayoutRegistry, docSource, wordSpansMapRef],
   );
 
-  // Keep shared wordSpansMapRef populated for Demo pages too so PDF Export has exact coordinates
+  // Keep shared wordSpansMapRef populated for Demo and Block IR pages so PDF Export has exact coordinates
   useEffect(() => {
     if (!wordSpansMapRef) return;
     wordSpansMapRef.current.clear();
-    if (docSource !== "demo") return;
+    if (docSource !== "demo" && !blockDoc) return;
     const id = window.setTimeout(() => {
       for (const frame of framesRef.current) {
+        if (frame.contentKind === "block-ir") {
+          const spans = blockLayoutRegistry.getPageWordSpans(frame.id);
+          if (spans.length > 0) {
+            wordSpansMapRef.current.set(frame.id, spans);
+          }
+          continue;
+        }
+        if (docSource !== "demo") continue;
         const el = pageElRefs.current.get(frame.id);
         if (!el) continue;
         const extracted = extractDomWordSpans(el, cameraRef.current.scale);
@@ -451,7 +500,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       }
     }, 180);
     return () => window.clearTimeout(id);
-  }, [docSource, frames, wordSpansMapRef]);
+  }, [blockDoc, blockLayoutRegistry, docSource, frames, layoutVersion, wordSpansMapRef]);
 
   // Palm rejection & active pointer tracking
   const lastPenTimeRef = useRef<number>(0);
@@ -467,6 +516,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     pointerId: number;
     lastX: number;
     lastY: number;
+    startX: number;
+    startY: number;
   } | null>(null);
 
   const activeStrokeRef = useRef<{
@@ -481,6 +532,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     isArrowMode: boolean;
     isLineAwareHighlight: boolean;
     previewHighlight: TextHighlight | null;
+    previewMatch: TextMatchResult | null;
   } | null>(null);
 
   const eraserRef = useRef<{
@@ -507,6 +559,29 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   const framesById = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
   const framesByIdRef = useRef(framesById);
   framesByIdRef.current = framesById;
+
+  const layoutCtx = useMemo<BlockLayoutContext | undefined>(
+    () => (blockDoc ? blockLayoutRegistry.toBlockLayoutContext(framesById) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [blockDoc, blockLayoutRegistry, framesById, layoutVersion],
+  );
+  const layoutCtxRef = useRef<BlockLayoutContext | undefined>(layoutCtx);
+  layoutCtxRef.current = layoutCtx;
+
+  // Sync BlockLayoutRegistry page visibility state whenever blockDoc/disclosures/tabs update
+  useEffect(() => {
+    if (!blockDoc) return;
+    const disc = openDisclosures ?? {};
+    const tabs = activeTabs ?? {};
+    for (const frame of frames) {
+      if (frame.contentKind !== "block-ir") continue;
+      const visibleBlocks =
+        frame.blockIds && frame.blockIds.length > 0
+          ? blockDoc.blocks.filter((b) => frame.blockIds!.includes(b.id))
+          : blockDoc.blocks;
+      blockLayoutRegistry.setPageVisibilityState(frame.id, visibleBlocks, disc, tabs);
+    }
+  }, [activeTabs, blockDoc, blockLayoutRegistry, frames, openDisclosures]);
 
   const handleMeasuredHeightStable = useCallback((pid: string, h: number) => {
     onResizeFrameHeightRef.current?.(pid, h);
@@ -586,10 +661,17 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     const fMap = framesByIdRef.current;
 
     if (active.isLineAwareHighlight && active.previewHighlight) {
-      drawTextHighlight(ctx, active.previewHighlight, fMap, themeRef.current, false);
+      drawTextHighlight(
+        ctx,
+        active.previewHighlight,
+        fMap,
+        themeRef.current,
+        false,
+        layoutCtxRef.current,
+      );
     } else {
       // Live wet stroke is mutated in place -> useCache = false
-      drawInkStroke(ctx, active.stroke, fMap, themeRef.current, false);
+      drawInkStroke(ctx, active.stroke, fMap, themeRef.current, false, layoutCtxRef.current);
     }
 
     if (active.snapHaloWorld) {
@@ -629,6 +711,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   const rerasterCommittedInk = useCallback((cam: CameraState) => {
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
+    if (partialEraseRafRef.current !== null) {
+      window.cancelAnimationFrame(partialEraseRafRef.current);
+      partialEraseRafRef.current = null;
+    }
     if (inkRerasterTimerRef.current !== null) {
       window.clearTimeout(inkRerasterTimerRef.current);
       inkRerasterTimerRef.current = null;
@@ -654,6 +740,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       pulsingHighlightIdRef.current,
       INK_OVERSCAN_PX,
       framesByIdRef.current,
+      layoutCtxRef.current,
     );
     canvas.style.transform = "translate3d(0px, 0px, 0px) scale(1)";
     committedSnapshotCamRef.current = { ...cam };
@@ -665,6 +752,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       pulsingHighlightId: pulsingHighlightIdRef.current,
     };
   }, []);
+
+  // Re-raster committed ink & bump layout version cleanly whenever BlockLayoutRegistry reports reflow
+  useEffect(() => {
+    return blockLayoutRegistry.subscribe(() => {
+      rerasterCommittedInk(cameraRef.current);
+      setLayoutVersion((v) => v + 1);
+    });
+  }, [blockLayoutRegistry, rerasterCommittedInk]);
 
   /**
    * 120fps Hardware-Accelerated Camera Pump:
@@ -928,33 +1023,134 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       const radius = eraserSize / Math.max(0.1, cameraRef.current.scale);
       let changed = false;
 
+      const activeCtx = layoutCtxRef.current;
+
       if (eraser.mode === "partial") {
         const nextStrokes: InkStroke[] = [];
-        const completelyRemovedIds = new Set<string>();
+        const replacedStrokeIds = new Map<string, string[]>();
+        const eMinX = wx - radius;
+        const eMinY = wy - radius;
+        const eMaxX = wx + radius;
+        const eMaxY = wy + radius;
+
         for (const stroke of eraser.workingStrokes) {
+          const bounds = getStrokeWorldBounds(stroke, framesById, activeCtx);
+          if (
+            !bounds ||
+            bounds.x + bounds.width < eMinX ||
+            bounds.x > eMaxX ||
+            bounds.y + bounds.height < eMinY ||
+            bounds.y > eMaxY
+          ) {
+            nextStrokes.push(stroke);
+            continue;
+          }
+
+          if (activeCtx && stroke.anchor) {
+            const resolved = resolveStrokeTransform(stroke, activeCtx);
+            if (!resolved.visible) {
+              nextStrokes.push(stroke);
+              continue;
+            }
+            if (resolved.snappedShapeOverride) {
+              const worldProxy: InkStroke = {
+                ...stroke,
+                space: "world",
+                snappedShape: resolved.snappedShapeOverride,
+              };
+              const res = eraseStrokePartial(worldProxy, wx, wy, radius);
+              if (res.hit) {
+                changed = true;
+                const ownerFrame =
+                  stroke.space === "page" && stroke.pageId
+                    ? framesById.get(stroke.pageId)
+                    : undefined;
+                const degradedReplacements = res.replacementStrokes.map((rep) => {
+                  if (ownerFrame) {
+                    return {
+                      ...rep,
+                      space: "page" as const,
+                      pageId: ownerFrame.id,
+                      points: rep.points.map((p) => ({
+                        ...p,
+                        x: p.x - ownerFrame.x,
+                        y: p.y - ownerFrame.y,
+                      })),
+                      anchor: { kind: "page" as const, pageId: ownerFrame.id },
+                    };
+                  }
+                  return {
+                    ...rep,
+                    space: "world" as const,
+                    pageId: undefined,
+                    anchor: { kind: "world" as const },
+                  };
+                });
+                replacedStrokeIds.set(
+                  stroke.id,
+                  degradedReplacements.map((s) => s.id),
+                );
+                nextStrokes.push(...degradedReplacements);
+              } else {
+                nextStrokes.push(stroke);
+              }
+              continue;
+            }
+
+            const tx = resolved.ox + resolved.dx;
+            const ty = resolved.oy + resolved.dy;
+            const localProxy: InkStroke = { ...stroke, space: "world" };
+            const res = eraseStrokePartial(localProxy, wx - tx, wy - ty, radius);
+            if (res.hit) {
+              changed = true;
+              const restored = res.replacementStrokes.map((rep) => ({
+                ...rep,
+                space: stroke.space,
+                pageId: stroke.pageId,
+              }));
+              replacedStrokeIds.set(
+                stroke.id,
+                restored.map((s) => s.id),
+              );
+              nextStrokes.push(...restored);
+            } else {
+              nextStrokes.push(stroke);
+            }
+            continue;
+          }
+
           const res = eraseStrokePartial(stroke, wx, wy, radius, framesById);
           if (res.hit) {
             changed = true;
-            if (res.replacementStrokes.length === 0) {
-              completelyRemovedIds.add(stroke.id);
-            }
+            replacedStrokeIds.set(
+              stroke.id,
+              res.replacementStrokes.map((s) => s.id),
+            );
           }
           nextStrokes.push(...res.replacementStrokes);
         }
 
         const nextHighlights: TextHighlight[] = [];
         for (const hl of eraser.workingHighlights) {
-          if (
-            completelyRemovedIds.size > 0 &&
-            hl.linkedStrokeIds.length > 0 &&
-            hl.linkedStrokeIds.every((sid) => completelyRemovedIds.has(sid))
-          ) {
-            changed = true;
-            continue;
+          if (hl.linkedStrokeIds.length > 0) {
+            const touched =
+              replacedStrokeIds.size > 0 &&
+              hl.linkedStrokeIds.some((sid) => replacedStrokeIds.has(sid));
+            if (touched) {
+              const nextLinked = hl.linkedStrokeIds.flatMap(
+                (sid) => replacedStrokeIds.get(sid) ?? [sid],
+              );
+              changed = true;
+              if (nextLinked.length === 0) {
+                continue;
+              }
+              nextHighlights.push({ ...hl, linkedStrokeIds: nextLinked });
+              continue;
+            }
           }
           if (hl.source === "mouse-highlight" || hl.linkedStrokeIds.length === 0) {
             const frame = framesById.get(hl.pageId);
-            if (frame && hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7)) {
+            if (frame && hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7, activeCtx)) {
               changed = true;
               continue;
             }
@@ -966,7 +1162,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           eraser.workingStrokes = nextStrokes;
           eraser.workingHighlights = nextHighlights;
           eraser.changed = true;
-          rerasterCommittedInk(cameraRef.current);
+          if (partialEraseRafRef.current === null) {
+            partialEraseRafRef.current = window.requestAnimationFrame(() => {
+              partialEraseRafRef.current = null;
+              rerasterCommittedInk(cameraRef.current);
+            });
+          }
         }
         renderWetLayer();
         return;
@@ -975,7 +1176,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       // Whole-stroke eraser (default): erases the entire continuous stroke + linked highlight
       for (const stroke of strokesRef.current) {
         if (eraser.erasedStrokeIds.has(stroke.id)) continue;
-        if (hitTestStroke(wx, wy, stroke, framesById, radius)) {
+        if (hitTestStroke(wx, wy, stroke, framesById, radius, activeCtx)) {
           eraser.erasedStrokeIds.add(stroke.id);
           eraser.changed = true;
           changed = true;
@@ -992,7 +1193,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         if (hl.source !== "mouse-highlight" && hl.linkedStrokeIds.length > 0) continue;
         const frame = framesById.get(hl.pageId);
         if (!frame) continue;
-        if (hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7)) {
+        if (hitTestHighlight(wx, wy, hl, frame.x, frame.y, radius * 0.7, activeCtx)) {
           eraser.erasedHighlightIds.add(hl.id);
           eraser.changed = true;
           changed = true;
@@ -1051,8 +1252,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     const match = matchLineAwareHighlight(active.stroke.points, words);
     if (!match) {
       active.previewHighlight = null;
+      active.previewMatch = null;
       return;
     }
+    active.previewMatch = match;
     active.previewHighlight = {
       id: makeId("hl"),
       pageId: active.stroke.pageId,
@@ -1095,7 +1298,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       activeTouchesRef.current.set(e.pointerId, { x: sx, y: sy });
 
       if (activeTouchesRef.current.size === 1) {
-        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
+        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy, startX: sx, startY: sy };
         setIsPanning(true);
       } else if (activeTouchesRef.current.size === 2) {
         panDragRef.current = null;
@@ -1128,7 +1331,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (activeTool === "hand" || spacePressed || middlePenPressed || (barrelPressed && barrelAction === "pan")) {
         e.preventDefault();
         el.setPointerCapture(e.pointerId);
-        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
+        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy, startX: sx, startY: sy };
         setIsPanning(true);
         if (barrelPressed || middlePenPressed) {
           onStatusHint("HP Pen Pan active");
@@ -1174,7 +1377,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (e.button === 1 || spacePressed || activeTool === "hand") {
         e.preventDefault();
         el.setPointerCapture(e.pointerId);
-        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy };
+        panDragRef.current = { pointerId: e.pointerId, lastX: sx, lastY: sy, startX: sx, startY: sy };
         setIsPanning(true);
         return;
       }
@@ -1183,13 +1386,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         const w = screenToWorld(sx, sy, cameraRef.current);
         const hitPage = findPageAtWorldPoint(w.x, w.y, framesRef.current, 8);
         const fMap = new Map(framesRef.current.map((f) => [f.id, f]));
+        const activeCtx = layoutCtxRef.current;
 
         // 1. Hit-test existing highlights/underlines first
         const hitHl = hitPage
           ? highlightsRef.current.find(
               (h) =>
                 h.pageId === hitPage.id &&
-                hitTestHighlight(w.x, w.y, h, hitPage.x, hitPage.y, 10),
+                hitTestHighlight(w.x, w.y, h, hitPage.x, hitPage.y, 10, activeCtx),
             )
           : undefined;
 
@@ -1212,7 +1416,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         let hitStroke: InkStroke | undefined;
         for (let i = strokesRef.current.length - 1; i >= 0; i--) {
           const s = strokesRef.current[i]!;
-          if (hitTestStroke(w.x, w.y, s, fMap, hitRadius)) {
+          if (hitTestStroke(w.x, w.y, s, fMap, hitRadius, activeCtx)) {
             hitStroke = s;
             break;
           }
@@ -1268,23 +1472,32 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
         onStatusHint("Click any underline, highlight, or text line on a page to connect it");
         return;
       }
+      const activeCtx = layoutCtxRef.current;
       const existingHl = highlightsRef.current.find(
         (h) =>
           h.pageId === hitPage.id &&
-          hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 14),
+          hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 14, activeCtx),
       );
       const local = worldToPageLocal(world.x, world.y, hitPage);
 
-      if (existingHl && existingHl.rects[0]) {
-        const r = existingHl.rects[0];
-        onLinkLineToSticky(
-          linkingStickyId,
-          hitPage.id,
-          r.x + r.width / 2,
-          r.y + r.height / 2,
-          existingHl.id,
-        );
-      } else if (hoverLinkTarget && hoverLinkTarget.pageId === hitPage.id && hoverLinkTarget.rects[0]) {
+      if (existingHl) {
+        const resolvedRects = activeCtx
+          ? resolveHighlightRects(existingHl, activeCtx).rects
+          : existingHl.rects;
+        const r = resolvedRects[0];
+        if (r) {
+          onLinkLineToSticky(
+            linkingStickyId,
+            hitPage.id,
+            r.x + r.width / 2,
+            r.y + r.height / 2,
+            existingHl.id,
+          );
+          setHoverLinkTarget(null);
+          return;
+        }
+      }
+      if (hoverLinkTarget && hoverLinkTarget.pageId === hitPage.id && hoverLinkTarget.rects[0]) {
         const r = hoverLinkTarget.rects[0];
         const autoHl: TextHighlight = {
           id: makeId("hl"),
@@ -1384,6 +1597,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       isArrowMode,
       isLineAwareHighlight,
       previewHighlight: null as TextHighlight | null,
+      previewMatch: null as TextMatchResult | null,
     };
 
     activeStrokeRef.current = active;
@@ -1458,15 +1672,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       if (!hitPage) {
         setHoverLinkTarget(null);
       } else {
+        const activeCtx = layoutCtxRef.current;
         const existingHl = highlightsRef.current.find(
           (h) =>
             h.pageId === hitPage.id &&
-            hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 12),
+            hitTestHighlight(world.x, world.y, h, hitPage.x, hitPage.y, 12, activeCtx),
         );
         if (existingHl) {
+          const resolvedRects = activeCtx
+            ? resolveHighlightRects(existingHl, activeCtx).rects
+            : existingHl.rects;
           setHoverLinkTarget({
             pageId: hitPage.id,
-            rects: existingHl.rects,
+            rects: resolvedRects,
             highlightId: existingHl.id,
             exactText: existingHl.exactText,
           });
@@ -1584,13 +1802,50 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     }
 
     if (panDragRef.current?.pointerId === e.pointerId) {
+      const pan = panDragRef.current;
       panDragRef.current = null;
       setIsPanning(false);
       onStatusHint(null);
+
+      if (activeTool === "hand") {
+        const rect = el?.getBoundingClientRect();
+        const sx = rect ? e.clientX - rect.left : e.clientX;
+        const sy = rect ? e.clientY - rect.top : e.clientY;
+        if (Math.hypot(sx - pan.startX, sy - pan.startY) < 6 && typeof document !== "undefined") {
+          const hitEl = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+          const discBtn = hitEl?.closest("[data-mg-disclosure-toggle]") as HTMLElement | null;
+          const discId = discBtn?.getAttribute("data-mg-disclosure-toggle");
+          if (discId) {
+            suppressNextHandClickRef.current = true;
+            window.setTimeout(() => {
+              suppressNextHandClickRef.current = false;
+            }, 0);
+            onToggleDisclosure?.(discId);
+          } else {
+            const tabBtn = hitEl?.closest("[data-mg-tab-btn]") as HTMLElement | null;
+            const tabAttr = tabBtn?.getAttribute("data-mg-tab-btn");
+            if (tabAttr) {
+              const sepIdx = tabAttr.indexOf(":");
+              if (sepIdx > 0) {
+                suppressNextHandClickRef.current = true;
+                window.setTimeout(() => {
+                  suppressNextHandClickRef.current = false;
+                }, 0);
+                onSelectTab?.(tabAttr.slice(0, sepIdx), tabAttr.slice(sepIdx + 1));
+              }
+            }
+          }
+        }
+      }
     }
 
     if (eraserRef.current?.pointerId === e.pointerId) {
       const finishedEraser = eraserRef.current;
+      if (partialEraseRafRef.current !== null) {
+        window.cancelAnimationFrame(partialEraseRafRef.current);
+        partialEraseRafRef.current = null;
+        rerasterCommittedInk(cameraRef.current);
+      }
       eraserRef.current = null;
       onStatusHint(null);
       renderWetLayer(true);
@@ -1612,6 +1867,146 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       activeStrokeRef.current = null;
       onStatusHint(null);
 
+      const buildTextRangeAnchor = (
+        pageId: string,
+        match: TextMatchResult | null | undefined,
+        baselineOffsetY = 0,
+      ): TextRangeAnchor | undefined => {
+        if (!match?.matchedWords || match.matchedWords.length === 0) return undefined;
+        const blockWords = match.matchedWords.filter(isBlockWordSpan);
+        if (blockWords.length === 0) return undefined;
+        const primaryBlockId = blockWords[0]!.blockId;
+        const sameBlock = blockWords.filter((w) => w.blockId === primaryBlockId);
+        const charStart = Math.min(...sameBlock.map((w) => w.charStart));
+        const charEnd = Math.max(...sameBlock.map((w) => w.charEnd));
+        const exactText = sameBlock.map((w) => w.text).join(" ").trim() || match.exactText;
+        const liveRects = blockLayoutRegistry.getTextRangeRects(
+          pageId,
+          primaryBlockId,
+          charStart,
+          charEnd,
+          exactText,
+        );
+        const firstRect = liveRects?.[0] ?? match.rects[0];
+        if (!firstRect) return undefined;
+        return {
+          kind: "text-range",
+          pageId,
+          blockId: primaryBlockId,
+          charStart,
+          charEnd,
+          exactText,
+          contextBefore: match.contextBefore,
+          contextAfter: match.contextAfter,
+          baselineOffsetY,
+          commitOriginX: firstRect.x,
+          commitOriginY: firstRect.y + firstRect.height,
+          refSpanWidth: firstRect.width > 0 ? firstRect.width : undefined,
+        };
+      };
+
+      const buildBlockAnchorForLocalPoint = (
+        pageId: string,
+        lx: number,
+        ly: number,
+      ): BlockAnchor | undefined => {
+        let hit = blockLayoutRegistry.findBlockAtLocalPoint(pageId, lx, ly);
+        if (!hit) {
+          const allBoxes = blockLayoutRegistry.getAllBlockBoxes(pageId);
+          let bestDist = Infinity;
+          for (const [blockId, box] of allBoxes) {
+            if (!box.visible) continue;
+            const dy =
+              ly < box.y
+                ? box.y - ly
+                : ly > box.y + box.height
+                  ? ly - (box.y + box.height)
+                  : 0;
+            if (dy < bestDist) {
+              bestDist = dy;
+              hit = { blockId, box };
+            }
+          }
+        }
+        if (!hit) return undefined;
+        const { blockId, box } = hit;
+        const edge: BlockAnchor["edge"] =
+          lx < box.x ? "left-margin" : lx > box.x + box.width ? "right-margin" : "body";
+        const originX = edge === "right-margin" ? box.x + box.width : box.x;
+        const originY = box.y;
+        return {
+          kind: "block",
+          pageId,
+          blockId,
+          edge,
+          dx: lx - originX,
+          dy: ly - originY,
+          commitOriginX: originX,
+          commitOriginY: originY,
+          refWidth: box.width,
+          refHeight: box.height,
+        };
+      };
+
+      const buildSpanEndpointAtWorldPoint = (wx: number, wy: number): SpanEndpoint | null => {
+        const blockFrames = framesRef.current.filter((f) => f.contentKind === "block-ir");
+        if (blockFrames.length === 0) return null;
+        let targetFrame = findPageAtWorldPoint(wx, wy, blockFrames, 0);
+        if (!targetFrame) {
+          let bestDist = Infinity;
+          for (const f of blockFrames) {
+            if (
+              wy >= f.y - 40 &&
+              wy <= f.y + f.height + 40 &&
+              wx >= f.x - MARGIN_ANCHOR_REACH_PX &&
+              wx <= f.x + f.width + MARGIN_ANCHOR_REACH_PX
+            ) {
+              const hDist = wx < f.x ? f.x - wx : wx > f.x + f.width ? wx - (f.x + f.width) : 0;
+              if (hDist < bestDist) {
+                bestDist = hDist;
+                targetFrame = f;
+              }
+            }
+          }
+        }
+        if (!targetFrame) return null;
+        const lx = wx - targetFrame.x;
+        const ly = wy - targetFrame.y;
+        const pageWords = blockLayoutRegistry.getPageWordSpans(targetFrame.id);
+        const hitWord = pageWords.find(
+          (w) =>
+            lx >= w.rect.x - 6 &&
+            lx <= w.rect.x + w.rect.width + 6 &&
+            ly >= w.rect.y - 4 &&
+            ly <= w.rect.y + w.rect.height + 4,
+        );
+        if (hitWord) {
+          const rects = blockLayoutRegistry.getTextRangeRects(
+            targetFrame.id,
+            hitWord.blockId,
+            hitWord.charStart,
+            hitWord.charEnd,
+            hitWord.text,
+          );
+          const firstRect = rects?.[0] ?? hitWord.rect;
+          return {
+            kind: "text-range",
+            pageId: targetFrame.id,
+            blockId: hitWord.blockId,
+            charStart: hitWord.charStart,
+            charEnd: hitWord.charEnd,
+            exactText: hitWord.text,
+            contextBefore: "",
+            contextAfter: "",
+            baselineOffsetY: 0,
+            commitOriginX: firstRect.x,
+            commitOriginY: firstRect.y + firstRect.height,
+            refSpanWidth: firstRect.width > 0 ? firstRect.width : undefined,
+          };
+        }
+        return buildBlockAnchorForLocalPoint(targetFrame.id, lx, ly) ?? null;
+      };
+
       const tryAppendFast = (stroke: InkStroke | null, hl: TextHighlight | null) => {
         const canvas = committedCanvasRef.current;
         const snapCam = committedSnapshotCamRef.current;
@@ -1631,6 +2026,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             curCam,
             themeRef.current,
             INK_OVERSCAN_PX,
+            layoutCtxRef.current,
           );
           lastAppendedRef.current = {
             strokeId: stroke?.id,
@@ -1641,28 +2037,51 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
 
       if (active.isLineAwareHighlight) {
         if (active.previewHighlight) {
-          tryAppendFast(null, active.previewHighlight);
-          onCommitInkAndHighlight(null, active.previewHighlight);
-          const lastR = active.previewHighlight.rects[active.previewHighlight.rects.length - 1]!;
+          const hlPage = framesByIdRef.current.get(active.previewHighlight.pageId);
+          const hlAnchor =
+            hlPage?.contentKind === "block-ir"
+              ? buildTextRangeAnchor(active.previewHighlight.pageId, active.previewMatch, 0)
+              : undefined;
+          const committedHighlight: TextHighlight = hlAnchor
+            ? { ...active.previewHighlight, anchor: hlAnchor }
+            : active.previewHighlight;
+          tryAppendFast(null, committedHighlight);
+          onCommitInkAndHighlight(null, committedHighlight);
+          const lastR = committedHighlight.rects[committedHighlight.rects.length - 1]!;
           flashNoteTarget({
-            pageId: active.previewHighlight.pageId,
+            pageId: committedHighlight.pageId,
             anchorRect: lastR,
-            highlight: active.previewHighlight,
+            highlight: committedHighlight,
           });
         } else if (active.stroke.points.length > 3) {
-          tryAppendFast(active.stroke, null);
-          onCommitInkAndHighlight(active.stroke, null);
-          if (active.stroke.space === "page" && active.stroke.pageId) {
-            const xs = active.stroke.points.map((p) => p.x);
-            const ys = active.stroke.points.map((p) => p.y);
+          let freehandStroke = active.stroke;
+          if (freehandStroke.space === "page" && freehandStroke.pageId) {
+            const owner = framesByIdRef.current.get(freehandStroke.pageId);
+            if (owner?.contentKind === "block-ir") {
+              const cx =
+                freehandStroke.points.reduce((acc, p) => acc + p.x, 0) /
+                Math.max(1, freehandStroke.points.length);
+              const cy =
+                freehandStroke.points.reduce((acc, p) => acc + p.y, 0) /
+                Math.max(1, freehandStroke.points.length);
+              const blkAnchor = buildBlockAnchorForLocalPoint(owner.id, cx, cy);
+              if (blkAnchor) freehandStroke = { ...freehandStroke, anchor: blkAnchor };
+            }
+          }
+          tryAppendFast(freehandStroke, null);
+          onCommitInkAndHighlight(freehandStroke, null);
+          if (freehandStroke.space === "page" && freehandStroke.pageId) {
+            const xs = freehandStroke.points.map((p) => p.x);
+            const ys = freehandStroke.points.map((p) => p.y);
             flashNoteTarget({
-              pageId: active.stroke.pageId,
+              pageId: freehandStroke.pageId,
               anchorRect: {
                 x: Math.min(...xs),
                 y: Math.min(...ys),
                 width: Math.max(24, Math.max(...xs) - Math.min(...xs)),
                 height: Math.max(16, Math.max(...ys) - Math.min(...ys)),
               },
+              stroke: freehandStroke,
             });
           }
         }
@@ -1738,9 +2157,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
             }
 
             const deltaY = avgY < targetY ? Math.min(5, targetY - avgY) : 0;
+            const matchedFrame = framesByIdRef.current.get(matchedPageId);
+            const textAnchor =
+              matchedFrame?.contentKind === "block-ir"
+                ? buildTextRangeAnchor(matchedPageId, match, UNDERLINE_CLEARANCE_PX)
+                : undefined;
+
             finalStroke = {
               ...finalStroke,
               opacity: UNDERLINE_OPACITY,
+              anchor: textAnchor ?? finalStroke.anchor,
               points:
                 deltaY > 0
                   ? finalStroke.points.map((p) => ({ ...p, y: p.y + deltaY }))
@@ -1765,8 +2191,111 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
               source: "pen-underline",
               linkedStrokeIds: [finalStroke.id],
               color: finalStroke.color,
+              anchor: textAnchor,
               createdAt: new Date().toISOString(),
             };
+          }
+        }
+
+        // Attach BlockAnchor to non-underline block ink / margin doodles, and SpanPairAnchor to arrows
+        if (!finalStroke.anchor && blockDoc) {
+          if (active.isArrowMode && finalStroke.snappedShape?.kind === "arrow") {
+            const ownerFrame =
+              finalStroke.space === "page" && finalStroke.pageId
+                ? framesByIdRef.current.get(finalStroke.pageId)
+                : undefined;
+            const ox = ownerFrame?.x ?? 0;
+            const oy = ownerFrame?.y ?? 0;
+            const startEp = buildSpanEndpointAtWorldPoint(
+              ox + finalStroke.snappedShape.x1,
+              oy + finalStroke.snappedShape.y1,
+            );
+            const endEp = buildSpanEndpointAtWorldPoint(
+              ox + finalStroke.snappedShape.x2,
+              oy + finalStroke.snappedShape.y2,
+            );
+            if (startEp && endEp) {
+              finalStroke = {
+                ...finalStroke,
+                anchor: {
+                  kind: "span-pair",
+                  start: startEp,
+                  end: endEp,
+                  layoutMode: "arrow",
+                },
+              };
+            } else if (startEp || endEp) {
+              finalStroke = { ...finalStroke, anchor: startEp ?? endEp ?? undefined };
+            }
+          } else if (finalStroke.space === "page" && finalStroke.pageId) {
+            const ownerFrame = framesByIdRef.current.get(finalStroke.pageId);
+            if (ownerFrame?.contentKind === "block-ir") {
+              const cx = finalStroke.snappedShape
+                ? (finalStroke.snappedShape.x1 + finalStroke.snappedShape.x2) / 2
+                : finalStroke.points.reduce((acc, p) => acc + p.x, 0) /
+                  Math.max(1, finalStroke.points.length);
+              const cy = finalStroke.snappedShape
+                ? (finalStroke.snappedShape.y1 + finalStroke.snappedShape.y2) / 2
+                : finalStroke.points.reduce((acc, p) => acc + p.y, 0) /
+                  Math.max(1, finalStroke.points.length);
+              const blkAnchor = buildBlockAnchorForLocalPoint(ownerFrame.id, cx, cy);
+              if (blkAnchor) {
+                finalStroke = { ...finalStroke, anchor: blkAnchor };
+              }
+            }
+          } else if (finalStroke.space === "world") {
+            const wx = finalStroke.snappedShape
+              ? (finalStroke.snappedShape.x1 + finalStroke.snappedShape.x2) / 2
+              : finalStroke.points.reduce((acc, p) => acc + p.x, 0) /
+                Math.max(1, finalStroke.points.length);
+            const wy = finalStroke.snappedShape
+              ? (finalStroke.snappedShape.y1 + finalStroke.snappedShape.y2) / 2
+              : finalStroke.points.reduce((acc, p) => acc + p.y, 0) /
+                Math.max(1, finalStroke.points.length);
+            const blockFrames = framesRef.current.filter((f) => f.contentKind === "block-ir");
+            let marginFrame: PageFrame | undefined;
+            let bestDist = Infinity;
+            for (const f of blockFrames) {
+              if (
+                wy >= f.y - 40 &&
+                wy <= f.y + f.height + 40 &&
+                wx >= f.x - MARGIN_ANCHOR_REACH_PX &&
+                wx <= f.x + f.width + MARGIN_ANCHOR_REACH_PX
+              ) {
+                const hDist = wx < f.x ? f.x - wx : wx > f.x + f.width ? wx - (f.x + f.width) : 0;
+                if (hDist < bestDist) {
+                  bestDist = hDist;
+                  marginFrame = f;
+                }
+              }
+            }
+            if (marginFrame) {
+              const blkAnchor = buildBlockAnchorForLocalPoint(
+                marginFrame.id,
+                wx - marginFrame.x,
+                wy - marginFrame.y,
+              );
+              finalStroke = {
+                ...finalStroke,
+                space: "page",
+                pageId: marginFrame.id,
+                points: finalStroke.points.map((p) => ({
+                  ...p,
+                  x: p.x - marginFrame.x,
+                  y: p.y - marginFrame.y,
+                })),
+                snappedShape: finalStroke.snappedShape
+                  ? {
+                      ...finalStroke.snappedShape,
+                      x1: finalStroke.snappedShape.x1 - marginFrame.x,
+                      y1: finalStroke.snappedShape.y1 - marginFrame.y,
+                      x2: finalStroke.snappedShape.x2 - marginFrame.x,
+                      y2: finalStroke.snappedShape.y2 - marginFrame.y,
+                    }
+                  : undefined,
+                anchor: blkAnchor ?? finalStroke.anchor,
+              };
+            }
           }
         }
 
@@ -1797,6 +2326,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
                 width: spanW,
                 height: Math.max(14, Math.max(...ys) - Math.min(...ys) + 8),
               },
+              stroke: finalStroke,
             });
           }
         }
@@ -1912,7 +2442,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       selectedHighlights.push(hl);
       const frame = framesById.get(hl.pageId);
       if (!frame) continue;
-      for (const r of hl.rects) {
+      let rects = hl.rects;
+      if (layoutCtx) {
+        const resolved = resolveHighlightRects(hl, layoutCtx);
+        if (!resolved.visible) continue;
+        rects = resolved.rects;
+      }
+      for (const r of rects) {
         boxes.push({
           x: frame.x + r.x - 3,
           y: frame.y + r.y - 3,
@@ -1925,7 +2461,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     for (const sid of selectedStrokeIds) {
       const st = strokes.find((s) => s.id === sid);
       if (!st) continue;
-      const b = getStrokeWorldBounds(st, framesById);
+      const b = getStrokeWorldBounds(st, framesById, layoutCtx);
       if (b) boxes.push(b);
     }
 
@@ -1952,6 +2488,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     camera.y,
     framesById,
     highlights,
+    layoutCtx,
     selectedHighlightIds,
     selectedStrokeIds,
     strokes,
@@ -1962,14 +2499,33 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
     if (!recentNoteTarget) return null;
     const frame = framesById.get(recentNoteTarget.pageId);
     if (!frame) return null;
-    const r = recentNoteTarget.anchorRect;
-    const rawLeft = (frame.x + r.x + r.width + 10) * camera.scale + camera.x;
-    const rawTop = (frame.y + r.y - 6) * camera.scale + camera.y;
+    let r = recentNoteTarget.anchorRect;
+    let worldLeft = frame.x + r.x + r.width + 10;
+    let worldTop = frame.y + r.y - 6;
+
+    if (layoutCtx && recentNoteTarget.highlight) {
+      const resolved = resolveHighlightRects(recentNoteTarget.highlight, layoutCtx);
+      if (!resolved.visible) return null;
+      const lastRect = resolved.rects[resolved.rects.length - 1];
+      if (lastRect) {
+        r = lastRect;
+        worldLeft = frame.x + r.x + r.width + 10;
+        worldTop = frame.y + r.y - 6;
+      }
+    } else if (layoutCtx && recentNoteTarget.stroke) {
+      const b = getStrokeWorldBounds(recentNoteTarget.stroke, framesById, layoutCtx);
+      if (!b) return null;
+      worldLeft = b.x + b.width + 10;
+      worldTop = b.y;
+    }
+
+    const rawLeft = worldLeft * camera.scale + camera.x;
+    const rawTop = worldTop * camera.scale + camera.y;
     return {
       left: Math.min(window.innerWidth - 132, Math.max(16, rawLeft)),
       top: Math.min(window.innerHeight - 96, Math.max(66, rawTop)),
     };
-  }, [camera.scale, camera.x, camera.y, framesById, recentNoteTarget]);
+  }, [camera.scale, camera.x, camera.y, framesById, layoutCtx, recentNoteTarget]);
 
   // Forward wheel & middle-button pan cleanly even when hovering/selecting inside a WebSnapshot iframe
   const handleIframeWheel = useCallback(
@@ -2007,7 +2563,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       const rect = el.getBoundingClientRect();
       let lastX = clientX - rect.left;
       let lastY = clientY - rect.top;
-      panDragRef.current = { pointerId: -999, lastX, lastY };
+      panDragRef.current = { pointerId: -999, lastX, lastY, startX: lastX, startY: lastY };
       setIsPanning(true);
 
       const onWinMove = (ev: MouseEvent) => {
@@ -2046,6 +2602,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointer}
       onPointerCancel={finishPointer}
+      onClickCapture={(e) => {
+        if (suppressNextHandClickRef.current) {
+          suppressNextHandClickRef.current = false;
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault();
       }}
@@ -2134,6 +2697,25 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
                     onChange={(e) => onUpdateFrameText?.(frame.id, { textBody: e.target.value })}
                   />
                 </div>
+              ) : frame.contentKind === "block-ir" && blockDoc ? (
+                <BlockDocumentView
+                  pageId={frame.id}
+                  blockDoc={blockDoc}
+                  blockIds={frame.blockIds}
+                  frameWidth={frame.width}
+                  frameHeight={frame.height}
+                  openDisclosures={openDisclosures}
+                  activeTabs={activeTabs}
+                  activeTool={activeTool}
+                  isFirstPage={frame.index === 0}
+                  layoutRegistry={blockLayoutRegistry}
+                  highlightedBlockId={pulsingBlockId ?? null}
+                  onToggleDisclosure={onToggleDisclosure}
+                  onSelectTab={onSelectTab}
+                  onOpenExternalUrl={onOpenExternalUrl}
+                  onJumpInternalBlock={onJumpInternalBlock}
+                  onMeasuredHeight={handleMeasuredBlockHeightStable}
+                />
               ) : frame.extraSnapshotHtml ? (
                 <WebSnapshotView
                   pageId={frame.id}
@@ -2248,6 +2830,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           eraserSize={eraserSize}
           barrelAction={barrelAction}
           linkingStickyId={linkingStickyId}
+          layoutCtx={layoutCtx}
+          layoutRegistry={blockLayoutRegistry}
+          blockDoc={blockDoc}
           onToggleLinkMode={onToggleLinkMode}
           onUpdateSticky={onUpdateSticky}
           onDeleteSticky={onDeleteSticky}
@@ -2258,6 +2843,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           cameraRef={cameraRef}
           activeTool={activeTool}
           focusedTextBoxId={focusedTextBoxId}
+          layoutCtx={layoutCtx}
+          layoutRegistry={blockLayoutRegistry}
+          blockDoc={blockDoc}
           onFocusTextBox={onFocusTextBox}
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}

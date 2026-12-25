@@ -25,14 +25,20 @@ import {
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   computeReadingWidthCamera,
+  findAncestorRevealPath,
   findPageAtWorldPoint,
   screenToWorld,
   solveMarginSlot,
+  walkBlocks,
   zoomCameraAtScreenPoint,
+  type AnchorRef,
+  type BlockAnchor,
+  type BlockClipPayload,
   type CameraState,
   type ClipPayload,
   type DocumentMeta,
   type InkStroke,
+  type MarginaliaBlockDocument,
   type PageFrame,
   type Rect,
   type StickyAnchor,
@@ -41,13 +47,18 @@ import {
   type TextHighlight,
 } from "@marginalia/shared";
 import { ReadingCanvas } from "./canvas/ReadingCanvas";
+import { DocFindBar, type DocFindMatch } from "./components/DocFindBar";
 import { FloatingToolPill } from "./components/FloatingToolPill";
 import { HighlightsDrawer } from "./components/HighlightsDrawer";
+import { OutlinePopover } from "./components/OutlinePopover";
 import { ThemePicker } from "./components/ThemePicker";
+import { BlockLayoutRegistry } from "./documents/blockLayoutMap";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import {
+  computeBlockAwarePageSplits,
   computeParagraphAwarePageBreaksAsync,
   extractDocumentBlocks,
+  splitBlockDocumentFrames,
   splitFrameAndAnnotations,
 } from "./documents/pageSplitter";
 import { loadPdfFromBytes } from "./documents/PdfDocumentEngine";
@@ -68,6 +79,7 @@ import {
   STATIC_PEN_COLORS,
   undoHistory,
   type ActiveTool,
+  type AnnotationSnapshot,
   type BoardMode,
   type DockEdge,
   type EraserMode,
@@ -186,6 +198,23 @@ function formatSwitcherTime(iso: string): string {
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+function extractInitialBlockUiState(doc?: MarginaliaBlockDocument): {
+  disclosures: Record<string, boolean>;
+  tabs: Record<string, string>;
+} {
+  const disclosures: Record<string, boolean> = {};
+  const tabs: Record<string, string> = {};
+  if (!doc) return { disclosures, tabs };
+  walkBlocks(doc.blocks, (block) => {
+    if (block.type === "disclosure") {
+      disclosures[block.id] = block.defaultOpen;
+    } else if (block.type === "tabs") {
+      tabs[block.id] = block.defaultTabId ?? block.tabs[0]?.id ?? "";
+    }
+  });
+  return { disclosures, tabs };
+}
+
 function safePdfFileName(title: string, suffix = ""): string {
   const slug = title
     .replace(/[<>:"/\\|?*]+/g, "")
@@ -211,6 +240,11 @@ export function App() {
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | undefined>(undefined);
   const [pdfPageBaseScales, setPdfPageBaseScales] = useState<Record<string, number>>({});
   const [snapshotHtml, setSnapshotHtml] = useState<string | undefined>(undefined);
+  const [blockDoc, setBlockDoc] = useState<MarginaliaBlockDocument | undefined>(undefined);
+  const [openDisclosures, setOpenDisclosures] = useState<Record<string, boolean>>({});
+  const [activeTabs, setActiveTabs] = useState<Record<string, string>>({});
+  const [findBarOpen, setFindBarOpen] = useState<boolean>(false);
+  const [pulsingBlockId, setPulsingBlockId] = useState<string | null>(null);
   const [frames, setFrames] = useState<PageFrame[]>(INITIAL_DEMO_FRAMES);
   const [savedFreeformFrames, setSavedFreeformFrames] = useState<PageFrame[] | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -325,23 +359,31 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const pulsingBlockTimerRef = useRef<number | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const wordSpansMapRef = useRef<Map<string, TextWordSpan[]>>(new Map());
   const iframeRefsMapRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const blockLayoutRegistryRef = useRef<BlockLayoutRegistry | null>(null);
+  if (!blockLayoutRegistryRef.current) {
+    blockLayoutRegistryRef.current = new BlockLayoutRegistry();
+  }
   const pendingAutoPaginateRef = useRef<boolean>(false);
+  const pendingAutoPaginateDocIdRef = useRef<string | null>(null);
   const splitPagesRef = useRef<() => void>(() => {});
 
   // Live refs so flushCurrentDocumentNow() always captures the exact current document before switching or clipping
   const docMetaRef = useRef(docMeta);
   const framesRef = useRef(frames);
+  const historyRef = useRef(history);
   const historyPresentRef = useRef(history.present);
   const cameraRef = useRef(camera);
   const boardModeRef = useRef(boardMode);
   const pdfBytesRef = useRef(pdfBytes);
   const snapshotHtmlRef = useRef(snapshotHtml);
+  const blockDocRef = useRef(blockDoc);
   const hydratedRef = useRef(hydrated);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
@@ -349,11 +391,13 @@ export function App() {
 
   docMetaRef.current = docMeta;
   framesRef.current = frames;
+  historyRef.current = history;
   historyPresentRef.current = history.present;
   cameraRef.current = camera;
   boardModeRef.current = boardMode;
   pdfBytesRef.current = pdfBytes;
   snapshotHtmlRef.current = snapshotHtml;
+  blockDocRef.current = blockDoc;
   hydratedRef.current = hydrated;
 
   // Sync paired theme family & appearance attributes onto <html>
@@ -469,6 +513,7 @@ export function App() {
       },
       pdfBytes: pdfBytesRef.current,
       snapshotHtml: snapshotHtmlRef.current,
+      blockDoc: blockDocRef.current,
     };
   }, []);
 
@@ -510,7 +555,41 @@ export function App() {
       setPdfPageBaseScales(loaded.pageBaseScales);
       setSnapshotHtml(undefined);
       snapshotHtmlRef.current = undefined;
+      setBlockDoc(undefined);
+      blockDocRef.current = undefined;
+      setOpenDisclosures({});
+      setActiveTabs({});
       nextFrames = bundle.frames.length === loaded.frames.length ? bundle.frames : loaded.frames;
+    } else if (bundle.blockDoc) {
+      setPdfDoc((prev) => {
+        void prev?.cleanup();
+        return null;
+      });
+      setPdfBytes(undefined);
+      pdfBytesRef.current = undefined;
+      setPdfPageBaseScales({});
+      setSnapshotHtml(undefined);
+      snapshotHtmlRef.current = undefined;
+      setBlockDoc(bundle.blockDoc);
+      blockDocRef.current = bundle.blockDoc;
+      const initialUi = extractInitialBlockUiState(bundle.blockDoc);
+      setOpenDisclosures(initialUi.disclosures);
+      setActiveTabs(initialUi.tabs);
+      nextFrames =
+        bundle.frames.length > 0
+          ? bundle.frames.map((f) => ({ ...f }))
+          : [
+              {
+                id: "p-1",
+                index: 0,
+                x: 0,
+                y: 0,
+                width: 794,
+                height: 1123,
+                locked: true,
+                contentKind: "block-ir",
+              },
+            ];
     } else if (bundle.meta.source === "web" && bundle.snapshotHtml) {
       setPdfDoc((prev) => {
         void prev?.cleanup();
@@ -521,6 +600,10 @@ export function App() {
       setPdfPageBaseScales({});
       setSnapshotHtml(bundle.snapshotHtml);
       snapshotHtmlRef.current = bundle.snapshotHtml;
+      setBlockDoc(undefined);
+      blockDocRef.current = undefined;
+      setOpenDisclosures({});
+      setActiveTabs({});
       nextFrames = bundle.frames.length > 0 ? bundle.frames.map((f) => ({ ...f })) : INITIAL_DEMO_FRAMES;
       // Self-heal any previously saved web-slice whose height stretched over the next page slice
       for (let i = 0; i < nextFrames.length - 1; i++) {
@@ -547,8 +630,16 @@ export function App() {
       setPdfPageBaseScales({});
       setSnapshotHtml(undefined);
       snapshotHtmlRef.current = undefined;
+      setBlockDoc(undefined);
+      blockDocRef.current = undefined;
+      setOpenDisclosures({});
+      setActiveTabs({});
       nextFrames = bundle.frames.length > 0 ? bundle.frames : INITIAL_DEMO_FRAMES;
     }
+
+    setFindBarOpen(false);
+    setPulsingBlockId(null);
+    pendingAutoPaginateDocIdRef.current = null;
 
     const nextPresent = {
       strokes: bundle.strokes ?? [],
@@ -669,6 +760,7 @@ export function App() {
     };
   }, [
     activeView,
+    blockDoc,
     boardMode,
     docMeta,
     flushCurrentDocumentNow,
@@ -791,6 +883,182 @@ export function App() {
     pulseTimerRef.current = window.setTimeout(() => setPulsingHighlightId(null), 1850);
   }, []);
 
+  const triggerBlockPulse = useCallback((blockId: string) => {
+    setPulsingBlockId(blockId);
+    if (pulsingBlockTimerRef.current !== null) {
+      window.clearTimeout(pulsingBlockTimerRef.current);
+    }
+    pulsingBlockTimerRef.current = window.setTimeout(() => {
+      pulsingBlockTimerRef.current = null;
+      setPulsingBlockId(null);
+    }, 1400);
+  }, []);
+
+  const revealBlockAncestors = useCallback((targetBlockId: string): boolean => {
+    const doc = blockDocRef.current;
+    if (!doc || !targetBlockId) return false;
+    const reveal = findAncestorRevealPath(doc.blocks, targetBlockId);
+    let needsReflow = false;
+
+    if (reveal.disclosureIds.length > 0) {
+      setOpenDisclosures((prev) => {
+        let next: Record<string, boolean> | null = null;
+        for (const did of reveal.disclosureIds) {
+          if (!prev[did]) {
+            if (!next) next = { ...prev };
+            next[did] = true;
+            needsReflow = true;
+          }
+        }
+        return next ?? prev;
+      });
+    }
+
+    if (reveal.tabSelections.length > 0) {
+      setActiveTabs((prev) => {
+        let next: Record<string, string> | null = null;
+        for (const sel of reveal.tabSelections) {
+          if (prev[sel.tabsBlockId] !== sel.tabId) {
+            if (!next) next = { ...prev };
+            next[sel.tabsBlockId] = sel.tabId;
+            needsReflow = true;
+          }
+        }
+        return next ?? prev;
+      });
+    }
+
+    return needsReflow;
+  }, []);
+
+  const jumpToBlockOrMatch = useCallback(
+    (
+      targetBlockId: string,
+      matchOpts?: {
+        pageId?: string;
+        charStart?: number;
+        charEnd?: number;
+        exactText?: string;
+        rects?: Rect[];
+      },
+    ) => {
+      const doc = blockDocRef.current;
+      if (doc && targetBlockId) {
+        revealBlockAncestors(targetBlockId);
+      }
+
+      const attemptJump = (retriesRemaining: number) => {
+        const registry = blockLayoutRegistryRef.current;
+        const curFrames = framesRef.current;
+        const curCam = cameraRef.current;
+        const usableCenterX = drawerOpen ? (window.innerWidth - 340) / 2 : window.innerWidth / 2;
+
+        if (doc && registry && targetBlockId) {
+          const candidateFrames = matchOpts?.pageId
+            ? [
+                ...curFrames.filter((f) => f.id === matchOpts.pageId),
+                ...curFrames.filter(
+                  (f) => f.id !== matchOpts.pageId && f.contentKind === "block-ir",
+                ),
+              ]
+            : curFrames.filter((f) => f.contentKind === "block-ir");
+
+          let targetFrame: PageFrame | undefined;
+          let targetBox: { x: number; y: number; width: number; height: number; visible: boolean } | null =
+            null;
+
+          for (const f of candidateFrames) {
+            const box = registry.getBlockBox(f.id, targetBlockId);
+            if (box && box.visible) {
+              targetFrame = f;
+              targetBox = box;
+              break;
+            }
+          }
+
+          if (!targetBox && retriesRemaining > 0) {
+            window.requestAnimationFrame(() => attemptJump(retriesRemaining - 1));
+            return;
+          }
+
+          if (targetFrame && targetBox) {
+            let localRect: Rect = {
+              x: targetBox.x,
+              y: targetBox.y,
+              width: targetBox.width,
+              height: Math.min(targetBox.height, 140),
+            };
+            if (
+              typeof matchOpts?.charStart === "number" &&
+              typeof matchOpts?.charEnd === "number" &&
+              typeof matchOpts?.exactText === "string"
+            ) {
+              const matchRects = registry.getTextRangeRects(
+                targetFrame.id,
+                targetBlockId,
+                matchOpts.charStart,
+                matchOpts.charEnd,
+                matchOpts.exactText,
+              );
+              if (matchRects && matchRects.length > 0) {
+                localRect = matchRects[0]!;
+              }
+            }
+
+            const targetScale = Math.max(curCam.scale, 1.0);
+            const worldCenterX = targetFrame.x + localRect.x + localRect.width / 2;
+            const worldCenterY = targetFrame.y + localRect.y + localRect.height / 2;
+            setCamera({
+              x: usableCenterX - worldCenterX * targetScale,
+              y: window.innerHeight * 0.38 - worldCenterY * targetScale,
+              scale: targetScale,
+            });
+            triggerBlockPulse(targetBlockId);
+            return;
+          }
+        }
+
+        if (matchOpts?.pageId && matchOpts.rects && matchOpts.rects.length > 0) {
+          const frame = curFrames.find((f) => f.id === matchOpts.pageId);
+          const r = matchOpts.rects[0]!;
+          if (frame) {
+            const targetScale = Math.max(curCam.scale, 1.05);
+            const worldCenterX = frame.x + r.x + r.width / 2;
+            const worldCenterY = frame.y + r.y + r.height / 2;
+            setCamera({
+              x: usableCenterX - worldCenterX * targetScale,
+              y: window.innerHeight * 0.38 - worldCenterY * targetScale,
+              scale: targetScale,
+            });
+          }
+        }
+      };
+
+      window.requestAnimationFrame(() => attemptJump(2));
+    },
+    [drawerOpen, revealBlockAncestors, triggerBlockPulse],
+  );
+
+  const handleJumpToOutlineBlock = useCallback(
+    (blockId: string) => {
+      jumpToBlockOrMatch(blockId);
+    },
+    [jumpToBlockOrMatch],
+  );
+
+  const handleJumpToFindMatch = useCallback(
+    (match: DocFindMatch) => {
+      jumpToBlockOrMatch(match.blockId, {
+        pageId: match.pageId,
+        charStart: match.charStart,
+        charEnd: match.charEnd,
+        exactText: match.matchedText,
+        rects: match.rects,
+      });
+    },
+    [jumpToBlockOrMatch],
+  );
+
   /**
    * Clicking "Marginalia" on the top-left flushes & auto-saves the active document
    * and returns cleanly to the Home Library page.
@@ -821,11 +1089,16 @@ export function App() {
       // Same document already hydrated: switch to reader and jump if needed
       if (docId === docMetaRef.current.id && hasActiveSession) {
         setActiveView("reader");
-        if (jumpTarget?.highlightId) {
+        if (jumpTarget?.blockId) {
+          jumpToBlockOrMatch(jumpTarget.blockId);
+        } else if (jumpTarget?.highlightId) {
           const hl = historyPresentRef.current.highlights.find(
             (h) => h.id === jumpTarget.highlightId,
           );
           if (hl) {
+            if (hl.anchor?.kind === "text-range" || hl.anchor?.kind === "block") {
+              revealBlockAncestors(hl.anchor.blockId);
+            }
             const nextCam = computeJumpCameraForHighlight(
               hl,
               framesRef.current,
@@ -838,6 +1111,9 @@ export function App() {
         } else if (jumpTarget?.stickyId) {
           const st = historyPresentRef.current.stickies.find((s) => s.id === jumpTarget.stickyId);
           if (st) {
+            if (st.anchor?.kind === "text-range" || st.anchor?.kind === "block") {
+              revealBlockAncestors(st.anchor.blockId);
+            }
             setCamera(
               computeJumpCameraForSticky(
                 st,
@@ -867,9 +1143,14 @@ export function App() {
       const { nextFrames, nextPresent, nextCamera: baseCamera } =
         await hydrateDocumentIntoReader(bundle);
 
-      if (jumpTarget?.highlightId) {
+      if (jumpTarget?.blockId) {
+        jumpToBlockOrMatch(jumpTarget.blockId);
+      } else if (jumpTarget?.highlightId) {
         const hl = nextPresent.highlights.find((h) => h.id === jumpTarget.highlightId);
         if (hl) {
+          if (hl.anchor?.kind === "text-range" || hl.anchor?.kind === "block") {
+            revealBlockAncestors(hl.anchor.blockId);
+          }
           const jumped = computeJumpCameraForHighlight(
             hl,
             nextFrames,
@@ -885,6 +1166,9 @@ export function App() {
       } else if (jumpTarget?.stickyId) {
         const st = nextPresent.stickies.find((s) => s.id === jumpTarget.stickyId);
         if (st) {
+          if (st.anchor?.kind === "text-range" || st.anchor?.kind === "block") {
+            revealBlockAncestors(st.anchor.blockId);
+          }
           const jumped = computeJumpCameraForSticky(st, nextFrames, baseCamera.scale, drawerOpen);
           cameraRef.current = jumped;
           setCamera(jumped);
@@ -904,7 +1188,9 @@ export function App() {
       flushCurrentDocumentNow,
       hasActiveSession,
       hydrateDocumentIntoReader,
+      jumpToBlockOrMatch,
       refreshLibraryList,
+      revealBlockAncestors,
       triggerHighlightPulse,
     ],
   );
@@ -976,6 +1262,8 @@ export function App() {
         boardModeRef.current = "continuous";
         pdfBytesRef.current = bytes;
         snapshotHtmlRef.current = undefined;
+        blockDocRef.current = undefined;
+        pendingAutoPaginateDocIdRef.current = null;
 
         setPdfDoc((prev) => {
           void prev?.cleanup();
@@ -984,6 +1272,11 @@ export function App() {
         setPdfBytes(bytes);
         setPdfPageBaseScales(loaded.pageBaseScales);
         setSnapshotHtml(undefined);
+        setBlockDoc(undefined);
+        setOpenDisclosures({});
+        setActiveTabs({});
+        setFindBarOpen(false);
+        setPulsingBlockId(null);
         setDocMeta(nextMeta);
         setFrames(loaded.frames);
         setSavedFreeformFrames(null);
@@ -1077,6 +1370,8 @@ export function App() {
         boardModeRef.current = "continuous";
         pdfBytesRef.current = undefined;
         snapshotHtmlRef.current = payload.html;
+        blockDocRef.current = undefined;
+        pendingAutoPaginateDocIdRef.current = null;
 
         setPdfDoc((prev) => {
           void prev?.cleanup();
@@ -1085,6 +1380,11 @@ export function App() {
         setPdfBytes(undefined);
         setPdfPageBaseScales({});
         setSnapshotHtml(payload.html);
+        setBlockDoc(undefined);
+        setOpenDisclosures({});
+        setActiveTabs({});
+        setFindBarOpen(false);
+        setPulsingBlockId(null);
         setDocMeta(nextMeta);
         setFrames(initialFrames);
         setSavedFreeformFrames(null);
@@ -1169,6 +1469,8 @@ export function App() {
           boardModeRef.current = "continuous";
           pdfBytesRef.current = bytes;
           snapshotHtmlRef.current = undefined;
+          blockDocRef.current = undefined;
+          pendingAutoPaginateDocIdRef.current = null;
 
           setPdfDoc((prev) => {
             void prev?.cleanup();
@@ -1177,6 +1479,11 @@ export function App() {
           setPdfBytes(bytes);
           setPdfPageBaseScales(loaded.pageBaseScales);
           setSnapshotHtml(undefined);
+          setBlockDoc(undefined);
+          setOpenDisclosures({});
+          setActiveTabs({});
+          setFindBarOpen(false);
+          setPulsingBlockId(null);
           setDocMeta(nextMeta);
           setFrames(loaded.frames);
           setSavedFreeformFrames(null);
@@ -1195,6 +1502,108 @@ export function App() {
           setStatusHint("Could not load clipped PDF from Chrome");
           window.setTimeout(() => setStatusHint(null), 3000);
         }
+      });
+    },
+    [flushCurrentDocumentNow, upsertBundleInLibraryList],
+  );
+
+  const handleIncomingBlockClip = useCallback(
+    (payload: BlockClipPayload) => {
+      clipQueueRef.current = clipQueueRef.current.then(async () => {
+        await flushCurrentDocumentNow();
+
+        const docId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const now = new Date().toISOString();
+        const initialFrames: PageFrame[] = [
+          {
+            id: "p-1",
+            index: 0,
+            x: 0,
+            y: 0,
+            width: 794,
+            height: 1123,
+            locked: true,
+            contentKind: "block-ir",
+          },
+        ];
+        const nextMeta: DocumentMeta = {
+          id: docId,
+          title: payload.title || payload.blockDoc.title || "Clipped Article",
+          source: "web",
+          sourceUrl: payload.sourceUrl,
+          captureMode: "block-ir",
+          pageCount: 1,
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+        const nextCam = computeReadingWidthCamera(
+          initialFrames,
+          window.innerWidth,
+          window.innerHeight,
+          0.24,
+        );
+        const initialUi = extractInitialBlockUiState(payload.blockDoc);
+
+        const newBundle: StoredDocumentBundle = {
+          meta: nextMeta,
+          frames: initialFrames,
+          strokes: [],
+          highlights: [],
+          callouts: [],
+          stickies: [],
+          textBoxes: [],
+          viewState: {
+            deviceId: getDeviceId(),
+            cameraX: nextCam.x,
+            cameraY: nextCam.y,
+            scale: nextCam.scale,
+            boardMode: "continuous",
+            updatedAt: now,
+          },
+          blockDoc: payload.blockDoc,
+        };
+
+        await saveDocumentBundle(newBundle);
+        upsertBundleInLibraryList(newBundle);
+
+        docMetaRef.current = nextMeta;
+        framesRef.current = initialFrames;
+        historyPresentRef.current = { strokes: [], highlights: [], stickies: [], textBoxes: [] };
+        cameraRef.current = nextCam;
+        boardModeRef.current = "continuous";
+        pdfBytesRef.current = undefined;
+        snapshotHtmlRef.current = undefined;
+        blockDocRef.current = payload.blockDoc;
+        pendingAutoPaginateDocIdRef.current = payload.autoPaginate ? docId : null;
+
+        setPdfDoc((prev) => {
+          void prev?.cleanup();
+          return null;
+        });
+        setPdfBytes(undefined);
+        setPdfPageBaseScales({});
+        setSnapshotHtml(undefined);
+        setBlockDoc(payload.blockDoc);
+        setOpenDisclosures(initialUi.disclosures);
+        setActiveTabs(initialUi.tabs);
+        setDocMeta(nextMeta);
+        setFrames(initialFrames);
+        setSavedFreeformFrames(null);
+        setBoardMode("continuous");
+        setLinkingStickyId(null);
+        setSwitcherOpen(false);
+        setExportMenuOpen(false);
+        setFindBarOpen(false);
+        setPulsingBlockId(null);
+        setHistory(createEmptyHistory());
+        setCamera(nextCam);
+        setLastOpenedDocId(docId);
+        setHasActiveSession(true);
+        setActiveView("reader");
+        setHandoffState(null);
+        setStatusHint(`Saved previous note & opened “${nextMeta.title}”`);
+        window.setTimeout(() => setStatusHint(null), 2800);
       });
     },
     [flushCurrentDocumentNow, upsertBundleInLibraryList],
@@ -1220,8 +1629,9 @@ export function App() {
           setHandoffState(null);
         }
       },
+      handleIncomingBlockClip,
     );
-  }, [handleIncomingHtmlClip, handleIncomingPdfClip]);
+  }, [handleIncomingBlockClip, handleIncomingHtmlClip, handleIncomingPdfClip]);
 
   // Export currently open document (or any library document by ID) as PDF
   const handleExportActivePdf = useCallback(
@@ -1231,9 +1641,15 @@ export function App() {
         setStatusHint("Generating PDF export…");
         await flushCurrentDocumentNow();
         const snapshot = buildCurrentBundleSnapshot();
+        const layoutCtx = blockLayoutRegistryRef.current?.toBlockLayoutContext(
+          new Map(snapshot.frames.map((f) => [f.id, f])),
+        );
         const bytes = await exportDocumentToPdf(snapshot, {
           mode,
           wordSpansByPage: wordSpansMapRef.current,
+          layoutCtx,
+          openDisclosures,
+          activeTabs,
         });
         const suffix =
           mode === "notes-summary"
@@ -1250,7 +1666,7 @@ export function App() {
         window.setTimeout(() => setStatusHint(null), 3000);
       }
     },
-    [buildCurrentBundleSnapshot, flushCurrentDocumentNow],
+    [activeTabs, buildCurrentBundleSnapshot, flushCurrentDocumentNow, openDisclosures],
   );
 
   const handleExportDocumentByIdPdf = useCallback(
@@ -1269,9 +1685,17 @@ export function App() {
           window.setTimeout(() => setStatusHint(null), 2400);
           return;
         }
+        const layoutCtx = isCurrent
+          ? blockLayoutRegistryRef.current?.toBlockLayoutContext(
+              new Map(fullBundle.frames.map((f) => [f.id, f])),
+            )
+          : undefined;
         const bytes = await exportDocumentToPdf(fullBundle, {
           mode: "annotated-with-notes",
           wordSpansByPage: isCurrent ? wordSpansMapRef.current : undefined,
+          layoutCtx,
+          openDisclosures: isCurrent ? openDisclosures : undefined,
+          activeTabs: isCurrent ? activeTabs : undefined,
         });
         const fileName = safePdfFileName(fullBundle.meta.title, " - Annotated + Notes");
         triggerBinaryDownload(bytes, fileName, "application/pdf");
@@ -1283,7 +1707,7 @@ export function App() {
         window.setTimeout(() => setStatusHint(null), 3000);
       }
     },
-    [buildCurrentBundleSnapshot, flushCurrentDocumentNow],
+    [activeTabs, buildCurrentBundleSnapshot, flushCurrentDocumentNow, openDisclosures],
   );
 
   // Sync live React state immediately after a 100% full backup import
@@ -1400,6 +1824,148 @@ export function App() {
     );
   }, []);
 
+  const handleToggleDisclosure = useCallback((blockId: string) => {
+    setOpenDisclosures((prev) => {
+      const doc = blockDocRef.current;
+      let defaultOpen = false;
+      if (doc) {
+        walkBlocks(doc.blocks, (b) => {
+          if (b.id === blockId && b.type === "disclosure") {
+            defaultOpen = b.defaultOpen;
+          }
+        });
+      }
+      const current = prev[blockId] ?? defaultOpen;
+      return { ...prev, [blockId]: !current };
+    });
+  }, []);
+
+  const handleSelectTab = useCallback((tabsBlockId: string, tabId: string) => {
+    setActiveTabs((prev) => ({ ...prev, [tabsBlockId]: tabId }));
+  }, []);
+
+  const handleOpenExternalUrl = useCallback(async (url: string) => {
+    const lower = url.toLowerCase();
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("open_external_url", { url });
+        return;
+      } catch (err) {
+        console.error("Failed invoking open_external_url:", err);
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }, []);
+
+  const runAutoPaginateForPage = useCallback((expectedDocId: string, pageId: string) => {
+    if (pendingAutoPaginateDocIdRef.current !== expectedDocId) return;
+    const curBlockDoc = blockDocRef.current;
+    const candidateFrame = framesRef.current.find(
+      (f) => f.id === pageId && f.contentKind === "block-ir" && !f.blockIds?.length,
+    );
+    const boxes = blockLayoutRegistryRef.current?.getAllBlockBoxes(pageId);
+    if (
+      !curBlockDoc ||
+      !candidateFrame ||
+      !boxes ||
+      boxes.size === 0 ||
+      !curBlockDoc.blocks.some((b) => boxes.has(b.id))
+    ) {
+      return;
+    }
+
+    pendingAutoPaginateDocIdRef.current = null;
+    window.requestAnimationFrame(() => {
+      if (docMetaRef.current.id !== expectedDocId || blockDocRef.current !== curBlockDoc) return;
+      const targetFrame = framesRef.current.find(
+        (f) => f.id === pageId && f.contentKind === "block-ir" && !f.blockIds?.length,
+      );
+      if (!targetFrame) return;
+      const latestBoxes = blockLayoutRegistryRef.current?.getAllBlockBoxes(pageId) ?? new Map();
+      if (!curBlockDoc.blocks.some((b) => latestBoxes.has(b.id))) return;
+
+      const splits = computeBlockAwarePageSplits(curBlockDoc, latestBoxes, 1040);
+      if (splits.length <= 1) return;
+
+      const otherFrames = framesRef.current.filter((f) => f.id !== targetFrame.id);
+      const res = splitBlockDocumentFrames(
+        targetFrame,
+        otherFrames,
+        splits,
+        latestBoxes,
+        historyPresentRef.current.strokes,
+        historyPresentRef.current.highlights,
+        historyPresentRef.current.stickies,
+        historyPresentRef.current.textBoxes,
+        curBlockDoc,
+      );
+
+      framesRef.current = res.frames;
+      setFrames(res.frames);
+      setDocMeta((prev) => ({
+        ...prev,
+        pageCount: res.frames.length,
+        updatedAt: new Date().toISOString(),
+      }));
+      setHistory(
+        createEmptyHistory({
+          strokes: res.strokes,
+          highlights: res.highlights,
+          stickies: res.stickies,
+          textBoxes: res.textBoxes,
+        }),
+      );
+      setStatusHint(`Divided cleanly into ${splits.length} pages`);
+      window.setTimeout(() => setStatusHint(null), 2400);
+    });
+  }, []);
+
+  const handleBlockPageHeightChange = useCallback(
+    (pageId: string, nextHeight: number) => {
+      const clampedHeight = Math.max(240, Math.round(nextHeight));
+      setFrames((prev) => {
+        const idx = prev.findIndex((f) => f.id === pageId);
+        if (idx === -1) return prev;
+        const target = prev[idx]!;
+        const deltaH = clampedHeight - target.height;
+        if (Math.abs(deltaH) <= 1) return prev;
+
+        return prev.map((f) => {
+          if (f.id === pageId) {
+            return { ...f, height: clampedHeight };
+          }
+          if (boardModeRef.current === "continuous" && f.index > target.index) {
+            return { ...f, y: f.y + deltaH };
+          }
+          return f;
+        });
+      });
+
+      const activeId = docMetaRef.current.id;
+      if (pendingAutoPaginateDocIdRef.current === activeId) {
+        runAutoPaginateForPage(activeId, pageId);
+      }
+    },
+    [runAutoPaginateForPage],
+  );
+
+  useEffect(() => {
+    if (!blockDoc || pendingAutoPaginateDocIdRef.current !== docMeta.id) return;
+    const unsplitFrame = framesRef.current.find(
+      (f) => f.contentKind === "block-ir" && !f.blockIds?.length,
+    );
+    if (!unsplitFrame) return;
+
+    const targetDocId = docMeta.id;
+    const targetPageId = unsplitFrame.id;
+    const rafId = window.requestAnimationFrame(() => {
+      runAutoPaginateForPage(targetDocId, targetPageId);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [docMeta.id, blockDoc, frames.length, runAutoPaginateForPage]);
+
   const handleSelectColor = useCallback(
     (color: string) => {
       if (activeTool === "highlighter") {
@@ -1486,6 +2052,88 @@ export function App() {
     [],
   );
 
+  const buildBlockAnchorForWorldPoint = useCallback(
+    (
+      worldX: number,
+      worldY: number,
+      itemOriginX: number,
+      itemOriginY: number,
+    ): BlockAnchor | undefined => {
+      const registry = blockLayoutRegistryRef.current;
+      if (!registry || !blockDocRef.current) return undefined;
+      const blockFrames = framesRef.current.filter((f) => f.contentKind === "block-ir");
+      if (blockFrames.length === 0) return undefined;
+
+      let targetFrame = findPageAtWorldPoint(worldX, worldY, blockFrames, 0);
+      if (!targetFrame) {
+        let bestDist = Infinity;
+        for (const f of blockFrames) {
+          if (
+            worldY >= f.y - 40 &&
+            worldY <= f.y + f.height + 40 &&
+            worldX >= f.x - 320 &&
+            worldX <= f.x + f.width + 320
+          ) {
+            const hDist =
+              worldX < f.x
+                ? f.x - worldX
+                : worldX > f.x + f.width
+                  ? worldX - (f.x + f.width)
+                  : 0;
+            if (hDist < bestDist) {
+              bestDist = hDist;
+              targetFrame = f;
+            }
+          }
+        }
+      }
+      if (!targetFrame) return undefined;
+
+      const lx = worldX - targetFrame.x;
+      const ly = worldY - targetFrame.y;
+      let hit = registry.findBlockAtLocalPoint(targetFrame.id, lx, ly);
+      if (!hit) {
+        let bestDy = Infinity;
+        for (const [blockId, box] of registry.getAllBlockBoxes(targetFrame.id)) {
+          if (!box.visible) continue;
+          const dy =
+            ly < box.y
+              ? box.y - ly
+              : ly > box.y + box.height
+                ? ly - (box.y + box.height)
+                : 0;
+          if (dy < bestDy) {
+            bestDy = dy;
+            hit = { blockId, box };
+          }
+        }
+      }
+      if (!hit) return undefined;
+
+      const edge: BlockAnchor["edge"] =
+        lx < hit.box.x
+          ? "left-margin"
+          : lx > hit.box.x + hit.box.width
+            ? "right-margin"
+            : "body";
+      const originX = edge === "right-margin" ? hit.box.x + hit.box.width : hit.box.x;
+      const originY = hit.box.y;
+      return {
+        kind: "block",
+        pageId: targetFrame.id,
+        blockId: hit.blockId,
+        edge,
+        dx: itemOriginX - targetFrame.x - originX,
+        dy: itemOriginY - targetFrame.y - originY,
+        commitOriginX: originX,
+        commitOriginY: originY,
+        refWidth: hit.box.width,
+        refHeight: hit.box.height,
+      };
+    },
+    [],
+  );
+
   const spawnLinkedSticky = useCallback(
     (pageId: string, anchorRect: Rect, highlightId?: string) => {
       const frame = frames.find((f) => f.id === pageId);
@@ -1507,12 +2155,70 @@ export function App() {
         const solvedY = solveMarginSlot(desiredY, height, existingInColumn, 16);
         const now = new Date().toISOString();
 
+        const linkedHl = highlightId
+          ? prev.present.highlights.find((h) => h.id === highlightId)
+          : undefined;
+
         const anchor: StickyAnchor = {
           id: makeEntityId("anc"),
           pageId,
           highlightId,
           point: { x: anchorX, y: anchorY },
+          anchor: linkedHl?.anchor,
         };
+
+        let stickyBlockAnchor: BlockAnchor | undefined;
+        if (frame.contentKind === "block-ir") {
+          const registry = blockLayoutRegistryRef.current;
+          let targetBlockId: string | undefined;
+          if (
+            linkedHl?.anchor?.kind === "text-range" ||
+            linkedHl?.anchor?.kind === "block"
+          ) {
+            targetBlockId = linkedHl.anchor.blockId;
+          } else if (registry) {
+            const hit = registry.findBlockAtLocalPoint(pageId, anchorX, anchorY);
+            if (hit) {
+              targetBlockId = hit.blockId;
+            } else {
+              let bestDist = Infinity;
+              for (const [bid, b] of registry.getAllBlockBoxes(pageId)) {
+                if (!b.visible) continue;
+                const dy =
+                  anchorY < b.y
+                    ? b.y - anchorY
+                    : anchorY > b.y + b.height
+                      ? anchorY - (b.y + b.height)
+                      : 0;
+                if (dy < bestDist) {
+                  bestDist = dy;
+                  targetBlockId = bid;
+                }
+              }
+            }
+          }
+
+          if (targetBlockId && registry) {
+            const box = registry.getBlockBox(pageId, targetBlockId);
+            if (box && box.visible) {
+              const edge: BlockAnchor["edge"] = side === "right" ? "right-margin" : "left-margin";
+              const originX = edge === "right-margin" ? box.x + box.width : box.x;
+              const originY = box.y;
+              stickyBlockAnchor = {
+                kind: "block",
+                pageId,
+                blockId: targetBlockId,
+                edge,
+                dx: marginX - frame.x - originX,
+                dy: solvedY - frame.y - originY,
+                commitOriginX: originX,
+                commitOriginY: originY,
+                refWidth: box.width,
+                refHeight: box.height,
+              };
+            }
+          }
+        }
 
         const sticky: StickyNote = {
           id: makeEntityId("sticky"),
@@ -1526,6 +2232,7 @@ export function App() {
           typedText: "",
           inkStrokes: [],
           anchors: [anchor],
+          anchor: stickyBlockAnchor,
           createdAt: now,
           updatedAt: now,
         };
@@ -1584,15 +2291,20 @@ export function App() {
       highlightId?: string,
       autoHighlight?: TextHighlight,
     ) => {
-      const nextAnchor: StickyAnchor = {
-        id: makeEntityId("anc"),
-        pageId,
-        highlightId,
-        point: { x: localX, y: localY },
-      };
-
-      setHistory((prev) =>
-        pushHistory(prev, {
+      setHistory((prev) => {
+        const linkedHl =
+          autoHighlight ??
+          (highlightId
+            ? prev.present.highlights.find((h) => h.id === highlightId)
+            : undefined);
+        const nextAnchor: StickyAnchor = {
+          id: makeEntityId("anc"),
+          pageId,
+          highlightId,
+          point: { x: localX, y: localY },
+          anchor: linkedHl?.anchor,
+        };
+        return pushHistory(prev, {
           ...prev.present,
           highlights: autoHighlight
             ? [...prev.present.highlights, autoHighlight]
@@ -1609,8 +2321,8 @@ export function App() {
               updatedAt: new Date().toISOString(),
             };
           }),
-        }),
-      );
+        });
+      });
 
       setLinkingStickyId(null);
       setStatusHint("Connected line to sticky note");
@@ -1628,6 +2340,7 @@ export function App() {
       const height = 164;
       const dropX = worldX - width * 0.25;
       const dropY = worldY - 24;
+      const blockAnchor = buildBlockAnchorForWorldPoint(worldX, worldY, dropX, dropY);
 
       const sticky: StickyNote = {
         id: makeEntityId("sticky"),
@@ -1642,6 +2355,7 @@ export function App() {
         typedText: "",
         inkStrokes: [],
         anchors: [],
+        anchor: blockAnchor,
         createdAt: now,
         updatedAt: now,
       };
@@ -1654,7 +2368,7 @@ export function App() {
       );
       setActiveTool("pencil-tool");
     },
-    [frames],
+    [buildBlockAnchorForWorldPoint, frames],
   );
 
   const handleUpdateSticky = useCallback((id: string, patch: Partial<StickyNote>) => {
@@ -1688,16 +2402,20 @@ export function App() {
     (worldX: number, worldY: number) => {
       const hitPage = findPageAtWorldPoint(worldX, worldY, frames, 0);
       const now = new Date().toISOString();
+      const originX = worldX - 6;
+      const originY = worldY - 12;
+      const blockAnchor = buildBlockAnchorForWorldPoint(worldX, worldY, originX, originY);
       const tb: TextBoxNote = {
         id: makeEntityId("tb"),
         space: hitPage ? "page" : "world",
         pageId: hitPage?.id,
-        x: hitPage ? worldX - hitPage.x - 6 : worldX - 6,
-        y: hitPage ? worldY - hitPage.y - 12 : worldY - 12,
+        x: hitPage ? originX - hitPage.x : originX,
+        y: hitPage ? originY - hitPage.y : originY,
         width: 240,
         text: "",
         color: penColor,
         fontSize: 15,
+        anchor: blockAnchor,
         createdAt: now,
         updatedAt: now,
       };
@@ -1709,7 +2427,7 @@ export function App() {
       );
       setFocusedTextBoxId(tb.id);
     },
-    [frames, penColor],
+    [buildBlockAnchorForWorldPoint, frames, penColor],
   );
 
   const handleUpdateTextBox = useCallback((id: string, patch: Partial<TextBoxNote>) => {
@@ -1760,15 +2478,109 @@ export function App() {
     [camera.scale, computeJumpCameraForSticky, drawerOpen, frames],
   );
 
+  const autoExpandBlocksForChangedAnnotations = useCallback(
+    (pre: AnnotationSnapshot, post: AnnotationSnapshot) => {
+      const doc = blockDocRef.current;
+      if (!doc) return;
+
+      const changedBlockIds = new Set<string>();
+      const collectFromAnchor = (anchor?: AnchorRef) => {
+        if (!anchor) return;
+        if (anchor.kind === "text-range" || anchor.kind === "block") {
+          changedBlockIds.add(anchor.blockId);
+        } else if (anchor.kind === "span-pair") {
+          changedBlockIds.add(anchor.start.blockId);
+          changedBlockIds.add(anchor.end.blockId);
+        }
+      };
+
+      const preStrokes = new Map(pre.strokes.map((s) => [s.id, s]));
+      for (const s of post.strokes) {
+        if (preStrokes.get(s.id) !== s) {
+          collectFromAnchor(s.anchor);
+        }
+      }
+
+      const preHighlights = new Map(pre.highlights.map((h) => [h.id, h]));
+      for (const h of post.highlights) {
+        if (preHighlights.get(h.id) !== h) {
+          collectFromAnchor(h.anchor);
+        }
+      }
+
+      const preStickies = new Map(pre.stickies.map((s) => [s.id, s]));
+      for (const s of post.stickies) {
+        if (preStickies.get(s.id) !== s) {
+          collectFromAnchor(s.anchor);
+          for (const a of s.anchors ?? []) {
+            collectFromAnchor(a.anchor);
+          }
+        }
+      }
+
+      const preTextBoxes = new Map(pre.textBoxes.map((tb) => [tb.id, tb]));
+      for (const tb of post.textBoxes) {
+        if (preTextBoxes.get(tb.id) !== tb) {
+          collectFromAnchor(tb.anchor);
+        }
+      }
+
+      if (changedBlockIds.size === 0) return;
+
+      const disclosuresToOpen: string[] = [];
+      const tabsToSelect: Array<{ tabsBlockId: string; tabId: string }> = [];
+      for (const bid of changedBlockIds) {
+        const reveal = findAncestorRevealPath(doc.blocks, bid);
+        disclosuresToOpen.push(...reveal.disclosureIds);
+        tabsToSelect.push(...reveal.tabSelections);
+      }
+
+      if (disclosuresToOpen.length > 0) {
+        setOpenDisclosures((prev) => {
+          let next: Record<string, boolean> | null = null;
+          for (const did of disclosuresToOpen) {
+            if (!prev[did]) {
+              if (!next) next = { ...prev };
+              next[did] = true;
+            }
+          }
+          return next ?? prev;
+        });
+      }
+
+      if (tabsToSelect.length > 0) {
+        setActiveTabs((prev) => {
+          let next: Record<string, string> | null = null;
+          for (const sel of tabsToSelect) {
+            if (prev[sel.tabsBlockId] !== sel.tabId) {
+              if (!next) next = { ...prev };
+              next[sel.tabsBlockId] = sel.tabId;
+            }
+          }
+          return next ?? prev;
+        });
+      }
+    },
+    [],
+  );
+
   const handleUndo = useCallback(() => {
     setDismissNoteSignal((n) => n + 1);
-    setHistory((prev) => undoHistory(prev));
-  }, []);
+    const current = historyRef.current;
+    const next = undoHistory(current);
+    if (next === current) return;
+    setHistory(next);
+    autoExpandBlocksForChangedAnnotations(current.present, next.present);
+  }, [autoExpandBlocksForChangedAnnotations]);
 
   const handleRedo = useCallback(() => {
     setDismissNoteSignal((n) => n + 1);
-    setHistory((prev) => redoHistory(prev));
-  }, []);
+    const current = historyRef.current;
+    const next = redoHistory(current);
+    if (next === current) return;
+    setHistory(next);
+    autoExpandBlocksForChangedAnnotations(current.present, next.present);
+  }, [autoExpandBlocksForChangedAnnotations]);
 
   const handleClearCanvas = useCallback(() => {
     const p = history.present;
@@ -1798,6 +2610,56 @@ export function App() {
   // Paragraph-aware "Split into Pages" (no mid-paragraph cuts!) preserving all ink & stickies
   const handleSplitContinuousIntoPages = useCallback(() => {
     const curFrames = framesRef.current;
+    const curBlockDoc = blockDocRef.current;
+    const blockIrFrame = curBlockDoc
+      ? curFrames.find(
+          (f) => f.contentKind === "block-ir" && (!f.blockIds || f.blockIds.length === 0),
+        )
+      : undefined;
+
+    if (blockIrFrame && curBlockDoc) {
+      const registry = blockLayoutRegistryRef.current;
+      const blockBoxes = registry ? registry.getAllBlockBoxes(blockIrFrame.id) : new Map();
+      const splits = computeBlockAwarePageSplits(curBlockDoc, blockBoxes, 1040);
+      if (splits.length <= 1) {
+        setStatusHint("This article already fits on a single page");
+        window.setTimeout(() => setStatusHint(null), 2200);
+        return;
+      }
+
+      const otherFrames = curFrames.filter((f) => f.id !== blockIrFrame.id);
+      const res = splitBlockDocumentFrames(
+        blockIrFrame,
+        otherFrames,
+        splits,
+        blockBoxes,
+        historyPresentRef.current.strokes,
+        historyPresentRef.current.highlights,
+        historyPresentRef.current.stickies,
+        historyPresentRef.current.textBoxes,
+        curBlockDoc,
+      );
+
+      setFrames(res.frames);
+      setDocMeta((prev) => ({
+        ...prev,
+        pageCount: res.frames.length,
+        updatedAt: new Date().toISOString(),
+      }));
+      setHistory((prev) =>
+        pushHistory(prev, {
+          strokes: res.strokes,
+          highlights: res.highlights,
+          stickies: res.stickies,
+          textBoxes: res.textBoxes,
+        }),
+      );
+      setDismissNoteSignal((n) => n + 1);
+      setStatusHint(`Divided cleanly into ${splits.length} pages (no cut blocks)`);
+      window.setTimeout(() => setStatusHint(null), 2600);
+      return;
+    }
+
     const targetFrame = curFrames.find(
       (f) =>
         (docMetaRef.current.source === "web" && !f.contentKind) ||
@@ -1850,6 +2712,7 @@ export function App() {
             historyPresentRef.current.strokes,
             historyPresentRef.current.highlights,
             historyPresentRef.current.stickies,
+            historyPresentRef.current.textBoxes,
           );
 
           setFrames(res.frames);
@@ -1863,7 +2726,7 @@ export function App() {
               strokes: res.strokes,
               highlights: res.highlights,
               stickies: res.stickies,
-              textBoxes: prev.present.textBoxes,
+              textBoxes: res.textBoxes,
             }),
           );
           setDismissNoteSignal((n) => n + 1);
@@ -2021,6 +2884,21 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         handleGoHome();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (activeView === "reader" && !backupModalOpen) {
+          if (
+            e.target instanceof HTMLInputElement &&
+            e.target.classList.contains("mg-find-input")
+          ) {
+            e.target.select();
+          } else {
+            setFindBarOpen((v) => !v);
+          }
+        }
         return;
       }
 
@@ -2194,6 +3072,17 @@ export function App() {
               <span>{isOpeningPdf ? "Opening…" : "Open PDF"}</span>
             </button>
 
+            {blockDoc && blockDoc.outline.length > 0 && (
+              <>
+                <span className="doc-title-divider" />
+                <OutlinePopover
+                  outline={blockDoc.outline}
+                  onJumpToBlock={handleJumpToOutlineBlock}
+                  activeBlockId={pulsingBlockId}
+                />
+              </>
+            )}
+
             <span className="doc-title-divider" />
 
             {/* Quick Notes Switcher Menu */}
@@ -2302,6 +3191,17 @@ export function App() {
                 Pen Active
               </span>
             )}
+
+            <button
+              type="button"
+              className={`chrome-btn ${findBarOpen ? "chrome-btn--active" : ""}`}
+              title="Find in document (Ctrl+F)"
+              aria-pressed={findBarOpen}
+              onClick={() => setFindBarOpen((v) => !v)}
+            >
+              <Search size={14} />
+              <span>Find</span>
+            </button>
 
             {/* Export PDF & Backup Menu */}
             <div className="export-menu-anchor" ref={exportMenuRef}>
@@ -2451,7 +3351,12 @@ export function App() {
 
             {docMeta.source === "web" &&
               frames.some(
-                (f) => f.contentKind !== "web-slice" && !f.sliceOffsetY && f.height > 1250,
+                (f) =>
+                  ((f.contentKind === "block-ir" && !f.blockIds?.length) ||
+                    (f.contentKind !== "block-ir" &&
+                      f.contentKind !== "web-slice" &&
+                      !f.sliceOffsetY)) &&
+                  f.height > 1250,
               ) && (
               <button
                 type="button"
@@ -2563,6 +3468,17 @@ export function App() {
           </div>
           </div>
 
+          <DocFindBar
+            open={findBarOpen}
+            onClose={() => setFindBarOpen(false)}
+            blockDoc={blockDoc}
+            openDisclosures={openDisclosures}
+            activeTabs={activeTabs}
+            wordSpansMap={wordSpansMapRef.current}
+            frames={frames}
+            onJumpToMatch={handleJumpToFindMatch}
+          />
+
           {/* Expandable 2D Reading Canvas, HP Pen Engine, Select & Delete & Multi-Anchor Sticky Notes */}
           <ReadingCanvas
             docSource={docMeta.source}
@@ -2614,6 +3530,16 @@ export function App() {
             wordSpansMapRef={wordSpansMapRef}
             iframeRefsMapRef={iframeRefsMapRef}
             onUpdateFrameText={handleUpdateFrameText}
+            blockDoc={blockDoc}
+            openDisclosures={openDisclosures}
+            activeTabs={activeTabs}
+            onToggleDisclosure={handleToggleDisclosure}
+            onSelectTab={handleSelectTab}
+            onOpenExternalUrl={handleOpenExternalUrl}
+            onJumpInternalBlock={handleJumpToOutlineBlock}
+            onMeasuredBlockPageHeight={handleBlockPageHeightChange}
+            blockLayoutRegistryRef={blockLayoutRegistryRef}
+            pulsingBlockId={pulsingBlockId}
           />
 
           {/* Collapsible Highlights & Notes Drawer */}

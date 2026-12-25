@@ -1,10 +1,16 @@
 import { getStroke } from "perfect-freehand";
-import type {
-  CameraState,
-  InkPoint,
-  InkStroke,
-  PageFrame,
-  TextHighlight,
+import {
+  hitTestStroke as sharedHitTestStroke,
+  resolveHighlightRects,
+  resolveStrokeTransform,
+  type BlockLayoutContext,
+  type CameraState,
+  type InkPoint,
+  type InkStroke,
+  type PageFrame,
+  type Rect,
+  type ResolvedStrokeTransform,
+  type TextHighlight,
 } from "@marginalia/shared";
 import type { ThemeMode } from "../state/studioState";
 
@@ -30,7 +36,8 @@ interface CachedStrokeGeometry {
 const strokeGeoCache = new WeakMap<InkStroke, CachedStrokeGeometry>();
 const highlightBoundsCache = new WeakMap<TextHighlight, LocalBounds>();
 
-function getSvgPathFromStroke(stroke: number[][]): Path2D {
+function getSvgPathFromStroke(stroke: number[][]): Path2D | null {
+  if (typeof Path2D === "undefined") return null;
   const path = new Path2D();
   if (stroke.length === 0) return path;
 
@@ -71,28 +78,43 @@ function averageTiltMagnitude(points: InkPoint[]): number {
   return sum / points.length;
 }
 
-function computeHighlightLocalBounds(highlight: TextHighlight): LocalBounds {
-  const cached = highlightBoundsCache.get(highlight);
-  if (cached) return cached;
-
+function computeRectsLocalBounds(rects: Rect[]): LocalBounds {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < highlight.rects.length; i++) {
-    const r = highlight.rects[i]!;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i]!;
     if (r.x < minX) minX = r.x;
     if (r.y < minY) minY = r.y;
     if (r.x + r.width > maxX) maxX = r.x + r.width;
     if (r.y + r.height > maxY) maxY = r.y + r.height;
   }
   const pad = 6;
-  const bounds: LocalBounds =
-    minX === Infinity
-      ? { minX: 0, minY: 0, maxX: 0, maxY: 0 }
-      : { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+  return minX === Infinity
+    ? { minX: 0, minY: 0, maxX: 0, maxY: 0 }
+    : { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+}
+
+function computeHighlightLocalBounds(highlight: TextHighlight): LocalBounds {
+  const cached = highlightBoundsCache.get(highlight);
+  if (cached) return cached;
+
+  const bounds = computeRectsLocalBounds(highlight.rects);
   highlightBoundsCache.set(highlight, bounds);
   return bounds;
+}
+
+function getEffectiveStrokeTransform(
+  stroke: InkStroke,
+  framesById: Map<string, PageFrame>,
+  layoutCtx?: BlockLayoutContext,
+): ResolvedStrokeTransform {
+  if (layoutCtx) {
+    return resolveStrokeTransform(stroke, layoutCtx);
+  }
+  const { ox, oy } = getStrokeOffset(stroke, framesById);
+  return { visible: true, ox, oy, dx: 0, dy: 0 };
 }
 
 function computeStrokeGeometry(stroke: InkStroke, useCache: boolean): CachedStrokeGeometry {
@@ -194,6 +216,69 @@ function computeStrokeGeometry(stroke: InkStroke, useCache: boolean): CachedStro
   return geo;
 }
 
+export function getStrokeWorldBounds(
+  stroke: InkStroke,
+  framesById: Map<string, PageFrame>,
+  layoutCtx?: BlockLayoutContext,
+): Rect | null {
+  if (!stroke.snappedShape && stroke.points.length === 0) {
+    return null;
+  }
+  const resolved = getEffectiveStrokeTransform(stroke, framesById, layoutCtx);
+  if (!resolved.visible) {
+    return null;
+  }
+  if (resolved.snappedShapeOverride) {
+    const { kind, x1, y1, x2, y2 } = resolved.snappedShapeOverride;
+    const pad = Math.max(8, stroke.size * 3.2);
+    const headPad = kind === "arrow" ? Math.max(24, stroke.size * 6) : pad;
+    const minX = resolved.ox + resolved.dx + Math.min(x1, x2) - headPad;
+    const minY = resolved.oy + resolved.dy + Math.min(y1, y2) - headPad;
+    const maxX = resolved.ox + resolved.dx + Math.max(x1, x2) + headPad;
+    const maxY = resolved.oy + resolved.dy + Math.max(y1, y2) + headPad;
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(16, maxX - minX),
+      height: Math.max(14, maxY - minY),
+    };
+  }
+  const geo = computeStrokeGeometry(stroke, true);
+  const tx = resolved.ox + resolved.dx;
+  const ty = resolved.oy + resolved.dy;
+  return {
+    x: tx + geo.bounds.minX,
+    y: ty + geo.bounds.minY,
+    width: Math.max(16, geo.bounds.maxX - geo.bounds.minX),
+    height: Math.max(14, geo.bounds.maxY - geo.bounds.minY),
+  };
+}
+
+export function hitTestStroke(
+  wx: number,
+  wy: number,
+  stroke: InkStroke,
+  framesById: Map<string, PageFrame>,
+  radius: number,
+  layoutCtx?: BlockLayoutContext,
+): boolean {
+  if (!layoutCtx) {
+    return sharedHitTestStroke(wx, wy, stroke, framesById, radius);
+  }
+  const resolved = resolveStrokeTransform(stroke, layoutCtx);
+  if (!resolved.visible) {
+    return false;
+  }
+  const tx = resolved.ox + resolved.dx;
+  const ty = resolved.oy + resolved.dy;
+  const effectiveStroke: InkStroke = {
+    ...stroke,
+    space: "world",
+    snappedShape: resolved.snappedShapeOverride ?? stroke.snappedShape,
+  };
+  return sharedHitTestStroke(wx - tx, wy - ty, effectiveStroke, framesById, radius);
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -222,17 +307,25 @@ export function drawTextHighlight(
   framesById: Map<string, PageFrame>,
   theme: ThemeMode,
   isPulsing = false,
+  layoutCtx?: BlockLayoutContext,
 ): void {
   const frame = framesById.get(highlight.pageId);
   if (!frame) return;
+
+  let rects = highlight.rects;
+  if (layoutCtx) {
+    const resolved = resolveHighlightRects(highlight, layoutCtx);
+    if (!resolved.visible || resolved.rects.length === 0) return;
+    rects = resolved.rects;
+  }
 
   ctx.save();
   ctx.globalCompositeOperation = theme === "light" ? "multiply" : "screen";
   ctx.globalAlpha = theme === "light" ? 0.36 : 0.28;
   ctx.fillStyle = highlight.color;
 
-  for (let i = 0; i < highlight.rects.length; i++) {
-    const rect = highlight.rects[i]!;
+  for (let i = 0; i < rects.length; i++) {
+    const rect = rects[i]!;
     const padX = 2.5;
     const padY = 1;
     drawRoundedRect(
@@ -251,8 +344,8 @@ export function drawTextHighlight(
     ctx.globalAlpha = 0.85;
     ctx.strokeStyle = theme === "light" ? "#B84430" : "#F2B84B";
     ctx.lineWidth = 2;
-    for (let i = 0; i < highlight.rects.length; i++) {
-      const rect = highlight.rects[i]!;
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i]!;
       drawRoundedRect(
         ctx,
         frame.x + rect.x - 4,
@@ -274,8 +367,13 @@ export function drawInkStroke(
   framesById: Map<string, PageFrame>,
   theme: ThemeMode,
   useCache = true,
+  layoutCtx?: BlockLayoutContext,
 ): void {
-  const { ox, oy } = getStrokeOffset(stroke, framesById);
+  const resolved = getEffectiveStrokeTransform(stroke, framesById, layoutCtx);
+  if (!resolved.visible) return;
+  const tx = resolved.ox + resolved.dx;
+  const ty = resolved.oy + resolved.dy;
+  const activeShape = resolved.snappedShapeOverride ?? stroke.snappedShape;
 
   ctx.save();
   if (stroke.tool === "highlighter") {
@@ -287,12 +385,12 @@ export function drawInkStroke(
   }
 
   // Snapped QuickShape (clean translucent underline or sleek notched-dart arrow)
-  if (stroke.snappedShape) {
-    const { kind, x1, y1, x2, y2 } = stroke.snappedShape;
-    const sx1 = x1 + ox;
-    const sy1 = y1 + oy;
-    const sx2 = x2 + ox;
-    const sy2 = y2 + oy;
+  if (activeShape) {
+    const { kind, x1, y1, x2, y2 } = activeShape;
+    const sx1 = x1 + tx;
+    const sy1 = y1 + ty;
+    const sx2 = x2 + tx;
+    const sy2 = y2 + ty;
     const len = Math.hypot(sx2 - sx1, sy2 - sy1);
 
     ctx.strokeStyle = stroke.color;
@@ -358,8 +456,8 @@ export function drawInkStroke(
     return;
   }
 
-  if (ox !== 0 || oy !== 0) {
-    ctx.translate(ox, oy);
+  if (tx !== 0 || ty !== 0) {
+    ctx.translate(tx, ty);
   }
   ctx.fillStyle = stroke.color;
   ctx.fill(geo.path);
@@ -427,11 +525,12 @@ export function renderCommittedAnnotations(
   pulsingHighlightId?: string | null,
   overscanPx = INK_OVERSCAN_PX,
   framesByIdOverride?: Map<string, PageFrame>,
+  layoutCtx?: BlockLayoutContext,
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(2, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
   const cssW = Math.max(1, canvas.clientWidth);
   const cssH = Math.max(1, canvas.clientHeight);
   const targetW = Math.max(1, Math.round(cssW * dpr));
@@ -474,7 +573,16 @@ export function renderCommittedAnnotations(
 
     const frame = framesById.get(hl.pageId);
     if (!frame) continue;
-    const b = computeHighlightLocalBounds(hl);
+
+    let b: LocalBounds;
+    if (layoutCtx) {
+      const resolved = resolveHighlightRects(hl, layoutCtx);
+      if (!resolved.visible || resolved.rects.length === 0) continue;
+      b = resolved.rects === hl.rects ? computeHighlightLocalBounds(hl) : computeRectsLocalBounds(resolved.rects);
+    } else {
+      b = computeHighlightLocalBounds(hl);
+    }
+
     if (
       frame.x + b.maxX < viewMinX ||
       frame.x + b.minX > viewMaxX ||
@@ -483,22 +591,22 @@ export function renderCommittedAnnotations(
     ) {
       continue;
     }
-    drawTextHighlight(ctx, hl, framesById, theme, hl.id === pulsingHighlightId);
+    drawTextHighlight(ctx, hl, framesById, theme, hl.id === pulsingHighlightId, layoutCtx);
   }
 
   for (let i = 0; i < strokes.length; i++) {
     const stroke = strokes[i]!;
-    const geo = computeStrokeGeometry(stroke, true);
-    const { ox, oy } = getStrokeOffset(stroke, framesById);
+    const worldBounds = getStrokeWorldBounds(stroke, framesById, layoutCtx);
+    if (!worldBounds) continue;
     if (
-      ox + geo.bounds.maxX < viewMinX ||
-      ox + geo.bounds.minX > viewMaxX ||
-      oy + geo.bounds.maxY < viewMinY ||
-      oy + geo.bounds.minY > viewMaxY
+      worldBounds.x + worldBounds.width < viewMinX ||
+      worldBounds.x > viewMaxX ||
+      worldBounds.y + worldBounds.height < viewMinY ||
+      worldBounds.y > viewMaxY
     ) {
       continue;
     }
-    drawInkStroke(ctx, stroke, framesById, theme, true);
+    drawInkStroke(ctx, stroke, framesById, theme, true, layoutCtx);
   }
 }
 
@@ -514,11 +622,12 @@ export function appendCommittedAnnotation(
   camera: CameraState,
   theme: ThemeMode,
   overscanPx = INK_OVERSCAN_PX,
+  layoutCtx?: BlockLayoutContext,
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx || canvas.width === 0 || canvas.height === 0) return;
 
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(2, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
   ctx.setTransform(
     camera.scale * dpr,
     0,
@@ -532,10 +641,10 @@ export function appendCommittedAnnotation(
     highlight &&
     (highlight.source === "mouse-highlight" || highlight.linkedStrokeIds.length === 0)
   ) {
-    drawTextHighlight(ctx, highlight, framesById, theme, false);
+    drawTextHighlight(ctx, highlight, framesById, theme, false, layoutCtx);
   }
   if (stroke) {
-    drawInkStroke(ctx, stroke, framesById, theme, true);
+    drawInkStroke(ctx, stroke, framesById, theme, true, layoutCtx);
   }
 }
 
@@ -553,7 +662,7 @@ export function renderLocalInkCanvas(
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const baseDpr = window.devicePixelRatio || 1;
+  const baseDpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
   const effectiveDpr = Math.min(4, Math.max(baseDpr, baseDpr * Math.max(1, zoomScale)));
   const cssW = Math.max(1, canvas.clientWidth);
   const cssH = Math.max(1, canvas.clientHeight);

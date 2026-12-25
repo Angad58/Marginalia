@@ -16,6 +16,7 @@
   "dependencies": {
     "@marginalia/shared": "*",
     "@tauri-apps/api": "^2.5.0",
+    "dompurify": "^3.2.4",
     "lucide-react": "^0.511.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",

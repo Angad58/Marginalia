@@ -3,7 +3,7 @@ import type { Plugin } from "vite";
 
 type SseClient = ServerResponse;
 
-function readJsonBody(req: IncomingMessage, maxBytes = 25 * 1024 * 1024): Promise<string> {
+function readJsonBody(req: IncomingMessage, maxBytes = 40 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -99,12 +99,21 @@ export function marginaliaClipBridgePlugin(): Plugin {
           return;
         }
 
-        if (req.method === "POST" && (url === "/api/clip/html" || url === "/api/clip/pdf")) {
+        if (
+          req.method === "POST" &&
+          (url === "/api/clip/html" || url === "/api/clip/pdf" || url === "/api/clip/blocks")
+        ) {
           try {
             const raw = await readJsonBody(req);
             // Compact to guaranteed single-line JSON so SSE frames never split on newlines
             const compact = JSON.stringify(JSON.parse(raw));
-            broadcast(url === "/api/clip/pdf" ? "clip-pdf" : "clip-html", compact);
+            const eventName =
+              url === "/api/clip/pdf"
+                ? "clip-pdf"
+                : url === "/api/clip/blocks"
+                  ? "clip-blocks"
+                  : "clip-html";
+            broadcast(eventName, compact);
             res.setHeader("Content-Type", "application/json");
             res.end(JSON.stringify({ ok: true, deliveredToClients: clients.size }));
           } catch (err) {

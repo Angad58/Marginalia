@@ -1,3 +1,9 @@
+import {
+  extractBlockPlainText,
+  extractInlinesPlainText,
+  walkBlocks,
+  type Block,
+} from "@marginalia/shared";
 import type { StoredDocumentBundle } from "../storage/libraryBridge";
 
 export interface GlobalSearchHit {
@@ -5,18 +11,72 @@ export interface GlobalSearchHit {
   docId: string;
   docTitle: string;
   docSource: "pdf" | "web" | "demo";
-  kind: "document" | "underline" | "highlight" | "sticky";
+  kind: "document" | "underline" | "highlight" | "sticky" | "body";
   snippet: string;
   context?: string;
   pageNumber?: number;
   highlightId?: string;
   stickyId?: string;
+  blockId?: string;
+}
+
+const HIDDEN_CHROME_NOISE_RE = /^(?:[—–-]+\s*end of omitted text\s*[—–-]+|\[\s*\.\.\.\s*\])$/i;
+
+function extractOwnBlockSearchText(block: Block): string {
+  switch (block.type) {
+    case "heading":
+    case "paragraph":
+    case "table":
+    case "code":
+    case "math":
+    case "image":
+    case "svg-figure":
+    case "raw-fragment":
+      return extractBlockPlainText(block);
+    case "blockquote":
+      return block.citation ?? "";
+    case "callout":
+      return block.title ?? "";
+    case "disclosure":
+      return extractInlinesPlainText(block.summary);
+    case "list":
+      return block.items
+        .map((item) => (item.inlines ? extractInlinesPlainText(item.inlines) : ""))
+        .filter((s) => s.trim().length > 0)
+        .join("\n");
+    case "tabs":
+      return block.tabs
+        .map((tab) => tab.label)
+        .filter((s) => s.trim().length > 0)
+        .join("\n");
+    case "columns":
+    case "divider":
+      return "";
+    default: {
+      const _exhaustive: never = block;
+      void _exhaustive;
+      return "";
+    }
+  }
+}
+
+function buildBodySnippet(text: string, queryLower: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= 160) return normalized;
+  const idx = normalized.toLowerCase().indexOf(queryLower);
+  if (idx === -1) return `${normalized.slice(0, 157)}…`;
+  const start = Math.max(0, idx - 50);
+  const end = Math.min(normalized.length, idx + queryLower.length + 85);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < normalized.length ? "…" : "";
+  return `${prefix}${normalized.slice(start, end).trim()}${suffix}`;
 }
 
 /**
  * Instant cross-library global search over every saved document bundle:
- * searches titles, tags, source URLs, underlined lines, highlights (including surrounding context),
- * and Sticky Note text so you can jump straight to any marked line across your entire bookshelf.
+ * searches titles, tags, source URLs, block-IR body prose, underlined lines,
+ * highlights (including surrounding context), and Sticky Note text so you can
+ * jump straight to any marked or matching line across your entire bookshelf.
  */
 export function searchLibraryBundles(
   bundles: StoredDocumentBundle[],
@@ -29,6 +89,13 @@ export function searchLibraryBundles(
 
   for (const bundle of bundles) {
     const pageIndexById = new Map(bundle.frames.map((f) => [f.id, f.index + 1]));
+    const pageByBlockId = new Map<string, number>();
+    for (const frame of bundle.frames) {
+      const pageNum = frame.index + 1;
+      for (const bid of frame.blockIds ?? []) {
+        pageByBlockId.set(bid, pageNum);
+      }
+    }
     const { meta } = bundle;
 
     // 1. Match document title, tags, or source URL
@@ -99,6 +166,49 @@ export function searchLibraryBundles(
           kind: "sticky",
           snippet: tb.text.trim(),
           pageNumber: pageNum,
+        });
+      }
+    }
+
+    // 4. Match block-IR body content (including headings, disclosures, tabs, tables, code, footnotes)
+    if (bundle.blockDoc) {
+      const seenBlockIds = new Set<string>();
+      const defaultPageNumber = bundle.frames[0] ? bundle.frames[0].index + 1 : 1;
+
+      const visitBlock = (block: Block, ancestors: Block[], fallbackPageNum: number) => {
+        if (seenBlockIds.has(block.id)) return;
+        const ownText = extractOwnBlockSearchText(block).trim();
+        if (!ownText || HIDDEN_CHROME_NOISE_RE.test(ownText)) return;
+        if (!ownText.toLowerCase().includes(q)) return;
+
+        seenBlockIds.add(block.id);
+        const topAncestorId = ancestors[0]?.id ?? block.id;
+        const pageNumber =
+          pageByBlockId.get(block.id) ?? pageByBlockId.get(topAncestorId) ?? fallbackPageNum;
+
+        hits.push({
+          id: `body-${meta.id}-${block.id}`,
+          docId: meta.id,
+          docTitle: meta.title,
+          docSource: meta.source,
+          kind: "body",
+          snippet: buildBodySnippet(ownText, q),
+          pageNumber,
+          blockId: block.id,
+        });
+      };
+
+      walkBlocks(bundle.blockDoc.blocks, (block, ancestors) => {
+        visitBlock(block, ancestors, defaultPageNumber);
+      });
+
+      const lastPageNum =
+        bundle.frames.length > 0
+          ? bundle.frames[bundle.frames.length - 1]!.index + 1
+          : defaultPageNumber;
+      for (const fnBlocks of Object.values(bundle.blockDoc.footnotes ?? {})) {
+        walkBlocks(fnBlocks, (block, ancestors) => {
+          visitBlock(block, ancestors, lastPageNum);
         });
       }
     }

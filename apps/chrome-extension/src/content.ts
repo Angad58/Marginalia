@@ -1,4 +1,5 @@
 import { captureCurrentPage, type CaptureOptions } from "./capture";
+import { extractBlockDocument } from "./irExtractor";
 
 const OVERLAY_ID = "marginalia-clip-progress-pill";
 
@@ -92,41 +93,74 @@ function hidePageClipOverlay(delayMs = 1100): void {
   }, delayMs);
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === "MARGINALIA_OVERLAY_STATUS") {
-    if (message.state === "done" || message.state === "error") {
-      showPageClipOverlay(message.label || "Sent to Marginalia", message.state);
-      hidePageClipOverlay(message.state === "done" ? 1200 : 2200);
-    } else {
-      showPageClipOverlay(message.label || "Marginalia · Working…", "working");
+const winWithGuard = window as Window & { __marginaliaContentInstalled?: boolean };
+
+if (!winWithGuard.__marginaliaContentInstalled) {
+  winWithGuard.__marginaliaContentInstalled = true;
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "MARGINALIA_OVERLAY_STATUS") {
+      if (message.state === "done" || message.state === "error") {
+        showPageClipOverlay(message.label || "Sent to Marginalia", message.state);
+        hidePageClipOverlay(message.state === "done" ? 1200 : 2200);
+      } else {
+        showPageClipOverlay(message.label || "Marginalia · Working…", "working");
+      }
+      sendResponse({ ok: true });
+      return false;
     }
-    sendResponse({ ok: true });
-    return false;
-  }
 
-  if (message?.type === "MARGINALIA_CAPTURE") {
-    const options: CaptureOptions = {
-      captureMode: message.captureMode === "clean-paper" ? "clean-paper" : "exact",
-      stripClutter: Boolean(message.stripClutter),
-      expandDropdowns: message.expandDropdowns !== false,
-    };
+    if (message?.type === "MARGINALIA_CAPTURE_IR") {
+      showPageClipOverlay("Marginalia · Capturing article structure…", "working");
 
-    showPageClipOverlay("Marginalia · Focusing active section…", "working");
-
-    captureCurrentPage(options)
-      .then((payload) => {
-        showPageClipOverlay("Marginalia · Sending to studio…", "working");
-        sendResponse({ ok: true, payload });
-      })
-      .catch((err) => {
-        showPageClipOverlay("Marginalia · Capture failed", "error");
-        hidePageClipOverlay(2000);
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : "Failed capturing tab",
+      extractBlockDocument(document, window)
+        .then((blockDoc) => {
+          showPageClipOverlay("Marginalia · Fetching images & sending…", "working");
+          sendResponse({
+            ok: true,
+            payload: {
+              title: blockDoc.title,
+              sourceUrl: blockDoc.sourceUrl,
+              blockDoc,
+            },
+          });
+        })
+        .catch((err) => {
+          showPageClipOverlay("Marginalia · Capture failed", "error");
+          hidePageClipOverlay(2000);
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Failed capturing tab",
+          });
         });
-      });
-    return true;
-  }
-  return false;
-});
+      return true;
+    }
+
+    if (message?.type === "MARGINALIA_CAPTURE") {
+      const options: CaptureOptions = {
+        captureMode: message.captureMode === "clean-paper" ? "clean-paper" : "exact",
+        stripClutter: Boolean(message.stripClutter),
+        expandDropdowns: message.expandDropdowns !== false,
+      };
+
+      showPageClipOverlay("Marginalia · Focusing active section…", "working");
+
+      captureCurrentPage(options)
+        .then((payload) => {
+          showPageClipOverlay("Marginalia · Sending to studio…", "working");
+          sendResponse({ ok: true, payload });
+        })
+        .catch((err) => {
+          showPageClipOverlay("Marginalia · Capture failed", "error");
+          hidePageClipOverlay(2000);
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Failed capturing tab",
+          });
+        });
+      return true;
+    }
+
+    return false;
+  });
+}

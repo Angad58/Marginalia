@@ -176,4 +176,135 @@ describe("100% Full Backup & Import Restore", () => {
     const b64 = uint8ArrayToBase64(big);
     expect(b64.length).toBeGreaterThan(130_000);
   });
+
+  it("round-trips optional blockDoc cleanly while preserving compatibility with v1 backups without blockDoc", () => {
+    const blockDocBundle: StoredDocumentBundle = {
+      meta: {
+        id: "block-ir-1",
+        title: "AI Timelines Block IR",
+        source: "web",
+        sourceUrl: "https://lensacademy.org/ai-timelines",
+        captureMode: "block-ir",
+        pageCount: 1,
+        tags: ["timelines"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      },
+      frames: [
+        {
+          id: "blk-p1",
+          index: 0,
+          x: 0,
+          y: 0,
+          width: 820,
+          height: 1060,
+          locked: true,
+          contentKind: "block-ir",
+          blockIds: ["b-h1", "b-p1", "b-disc"],
+        },
+      ],
+      strokes: [],
+      highlights: [],
+      callouts: [],
+      stickies: [],
+      blockDoc: {
+        irVersion: 1,
+        title: "AI Timelines Block IR",
+        sourceUrl: "https://lensacademy.org/ai-timelines",
+        capturedAt: "2026-12-20T00:00:00.000Z",
+        outline: [{ id: "out-1", label: "Overview", level: 1, targetBlockId: "b-h1" }],
+        footnotes: {
+          "fn-1": [
+            {
+              id: "b-fn1",
+              type: "paragraph",
+              inlines: [{ type: "text", text: "Footnote detail." }],
+            },
+          ],
+        },
+        assets: {
+          "img-1": {
+            id: "img-1",
+            mimeType: "image/png",
+            originalUrl: "https://lensacademy.org/chart.png",
+            dataUrl: "data:image/png;base64,AAAA",
+          },
+        },
+        blocks: [
+          {
+            id: "b-h1",
+            type: "heading",
+            level: 1,
+            inlines: [{ type: "text", text: "Overview" }],
+          },
+          {
+            id: "b-p1",
+            type: "paragraph",
+            inlines: [{ type: "text", text: "Forecast horizon analysis." }],
+          },
+          {
+            id: "b-disc",
+            type: "disclosure",
+            variant: "omission",
+            summary: [{ type: "text", text: "Omitted section" }],
+            defaultOpen: false,
+            children: [
+              {
+                id: "b-nested",
+                type: "paragraph",
+                inlines: [{ type: "text", text: "Hidden proof step." }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const backupObj = buildFullBackupObject([blockDocBundle], {});
+    const reparsed = parseAndValidateBackup(JSON.stringify(backupObj));
+    const restored = deserializeBundleFromBackup(reparsed.documents[0]!);
+
+    expect(restored.blockDoc).toEqual(blockDocBundle.blockDoc);
+    expect(restored.frames[0]?.contentKind).toBe("block-ir");
+    expect(restored.frames[0]?.blockIds).toEqual(["b-h1", "b-p1", "b-disc"]);
+
+    // Legacy v1 backup without blockDoc field remains 100% valid
+    const legacyV1Json = JSON.stringify({
+      format: "marginalia-full-backup",
+      version: 1,
+      exportedAt: "2026-12-01T00:00:00.000Z",
+      stats: {
+        documentCount: 1,
+        pdfCount: 0,
+        webCount: 1,
+        highlightCount: 0,
+        stickyCount: 0,
+        strokeCount: 0,
+      },
+      preferences: {},
+      documents: [
+        {
+          meta: {
+            id: "legacy-web-1",
+            title: "Legacy Snapshot",
+            source: "web",
+            pageCount: 1,
+            tags: [],
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+          frames: [{ id: "p1", index: 0, x: 0, y: 0, width: 820, height: 1060, locked: true }],
+          strokes: [],
+          highlights: [],
+          callouts: [],
+          stickies: [],
+          snapshotHtml: "<html><body><p>Legacy</p></body></html>",
+        },
+      ],
+    });
+    const validatedLegacy = parseAndValidateBackup(legacyV1Json);
+    const restoredLegacy = deserializeBundleFromBackup(validatedLegacy.documents[0]!);
+    expect(restoredLegacy.blockDoc).toBeUndefined();
+    expect(restoredLegacy.snapshotHtml).toBe("<html><body><p>Legacy</p></body></html>");
+  });
 });

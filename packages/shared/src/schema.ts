@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { AnchorRefSchema } from "./anchors.js";
+import { MarginaliaBlockDocumentSchema } from "./blockIr.js";
 
 export const CoordinateSpaceSchema = z.enum(["page", "world"]);
 export type CoordinateSpace = z.infer<typeof CoordinateSpaceSchema>;
@@ -12,7 +14,8 @@ export const PageFrameSchema = z.object({
   height: z.number().positive(),
   locked: z.boolean().default(true),
   /** Optional multi-source / paginated frame metadata (100% backward compatible) */
-  contentKind: z.enum(["primary", "web-slice", "image", "text"]).optional(),
+  contentKind: z.enum(["primary", "web-slice", "image", "text", "block-ir"]).optional(),
+  blockIds: z.array(z.string()).optional(),
   sliceOffsetY: z.number().nonnegative().optional(),
   imageDataUrl: z.string().optional(),
   textTitle: z.string().optional(),
@@ -55,6 +58,7 @@ export const InkStrokeSchema = z.object({
   opacity: z.number().min(0).max(1),
   points: z.array(InkPointSchema).min(1),
   snappedShape: SnappedShapeSchema.optional(),
+  anchor: AnchorRefSchema.optional(),
   createdAt: z.string(),
 });
 export type InkStroke = z.infer<typeof InkStrokeSchema>;
@@ -77,6 +81,7 @@ export const TextHighlightSchema = z.object({
   source: z.enum(["pen-underline", "mouse-highlight"]),
   linkedStrokeIds: z.array(z.string()).default([]),
   color: z.string().min(1),
+  anchor: AnchorRefSchema.optional(),
   createdAt: z.string(),
 });
 export type TextHighlight = z.infer<typeof TextHighlightSchema>;
@@ -107,6 +112,7 @@ export const StickyAnchorSchema = z.object({
   pageId: z.string().min(1),
   highlightId: z.string().optional(),
   point: z.object({ x: z.number(), y: z.number() }),
+  anchor: AnchorRefSchema.optional(),
 });
 export type StickyAnchor = z.infer<typeof StickyAnchorSchema>;
 
@@ -123,6 +129,7 @@ export const StickyNoteSchema = z.object({
   typedText: z.string().default(""),
   inkStrokes: z.array(InkStrokeSchema).default([]),
   anchors: z.array(StickyAnchorSchema).default([]),
+  anchor: AnchorRefSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -138,6 +145,7 @@ export const TextBoxNoteSchema = z.object({
   text: z.string().default(""),
   color: z.string().default("#1F2328"),
   fontSize: z.number().positive().default(15),
+  anchor: AnchorRefSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -159,7 +167,7 @@ export const DocumentMetaSchema = z.object({
   title: z.string().min(1),
   source: z.enum(["pdf", "web", "demo"]),
   sourceUrl: z.string().optional(),
-  captureMode: z.enum(["exact", "clean-paper"]).optional(),
+  captureMode: z.enum(["exact", "clean-paper", "block-ir"]).optional(),
   pageCount: z.number().int().positive(),
   tags: z.array(z.string()).default([]),
   collectionId: z.string().optional(),
@@ -189,3 +197,11 @@ export const ClipPayloadSchema = z.object({
   assets: z.record(z.string(), z.string()).default({}),
 });
 export type ClipPayload = z.infer<typeof ClipPayloadSchema>;
+
+export const BlockClipPayloadSchema = z.object({
+  title: z.string().min(1),
+  sourceUrl: z.string().url(),
+  autoPaginate: z.boolean().optional(),
+  blockDoc: MarginaliaBlockDocumentSchema,
+});
+export type BlockClipPayload = z.infer<typeof BlockClipPayloadSchema>;

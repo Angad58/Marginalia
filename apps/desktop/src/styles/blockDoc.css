@@ -1,0 +1,918 @@
+/* Native Semantic Block Document Renderer & Reading UX (uses tokens.css only) */
+
+.mg-block-doc {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  font-family: var(--font-book);
+  font-size: 17px;
+  line-height: 1.76;
+  text-rendering: optimizeLegibility;
+}
+
+.mg-block-doc-inner {
+  padding: 64px 72px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mg-doc-header {
+  padding-bottom: 20px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--paper-rule);
+}
+
+.mg-doc-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--paper-muted);
+  margin: 0 0 10px;
+}
+
+.mg-doc-kicker-accent {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mg-doc-title {
+  margin: 0 0 8px;
+  font-family: var(--font-book);
+  font-size: 31px;
+  line-height: 1.22;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--paper-text);
+}
+
+.mg-doc-byline {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--paper-muted);
+}
+
+/* Block Wrapper & Jump Pulse */
+.mg-block {
+  position: relative;
+  scroll-margin-top: 28px;
+}
+
+.mg-block--highlighted {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+}
+
+/* 1. Headings */
+.mg-heading {
+  margin: 10px 0 2px;
+  font-family: var(--font-book);
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+  color: var(--paper-text);
+}
+
+.mg-heading--1 {
+  font-size: 28px;
+  margin-top: 14px;
+}
+
+.mg-heading--2 {
+  font-size: 22px;
+  margin-top: 16px;
+}
+
+.mg-heading--3 {
+  font-size: 18.5px;
+}
+
+.mg-heading--4 {
+  font-size: 17px;
+  font-family: var(--font-ui);
+}
+
+.mg-heading--5,
+.mg-heading--6 {
+  font-size: 15px;
+  font-family: var(--font-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--paper-muted);
+}
+
+/* 2. Paragraph */
+.mg-paragraph {
+  margin: 0;
+  color: var(--paper-text);
+}
+
+/* 3. Blockquote */
+.mg-blockquote {
+  margin: 4px 0;
+  padding: 12px 18px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 6px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mg-blockquote-citation {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: var(--paper-muted);
+  font-style: normal;
+}
+
+/* 4. Divider */
+.mg-divider {
+  border: none;
+  border-top: 1px solid var(--paper-rule);
+  margin: 10px 0;
+}
+
+/* 5. List */
+.mg-list {
+  margin: 0;
+  padding-left: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mg-list--tasks {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.mg-list-item {
+  display: list-item;
+}
+
+.mg-list-item--task {
+  list-style: none;
+}
+
+.mg-list-item-row {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.mg-task-checkbox {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1.5px solid var(--paper-muted);
+  background: var(--paper-bg);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  transform: translateY(2px);
+  pointer-events: none;
+}
+
+.mg-task-checkbox--checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.mg-task-checkbox--checked::after {
+  content: "";
+  width: 6px;
+  height: 3.5px;
+  border-left: 1.8px solid var(--paper-bg);
+  border-bottom: 1.8px solid var(--paper-bg);
+  transform: rotate(-45deg) translateY(-0.5px);
+}
+
+.mg-list-item-children {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 6. Callout */
+.mg-callout {
+  padding: 14px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--paper-rule);
+  border-left: 3.5px solid var(--accent);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mg-callout--note,
+.mg-callout--info {
+  border-left-color: var(--paper-muted);
+}
+
+.mg-callout--warning {
+  border-left-color: var(--accent);
+}
+
+.mg-callout-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--paper-text);
+}
+
+.mg-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 7. Columns */
+.mg-columns {
+  display: grid;
+  gap: 20px;
+  align-items: start;
+}
+
+.mg-columns[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mg-columns[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mg-columns[data-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mg-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 8. Table */
+.mg-table-wrap {
+  margin: 4px 0;
+  overflow-x: auto;
+}
+
+.mg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--paper-text);
+}
+
+.mg-table th,
+.mg-table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--paper-rule);
+  vertical-align: top;
+}
+
+.mg-table thead th {
+  font-weight: 600;
+  border-bottom: 2px solid var(--paper-rule);
+  color: var(--paper-text);
+  background: var(--accent-soft);
+}
+
+.mg-figure-caption {
+  margin-top: 8px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--paper-muted);
+  text-align: center;
+}
+
+/* 9. Code Block */
+.mg-code-wrap {
+  margin: 2px 0;
+  border-radius: 8px;
+  border: 1px solid var(--paper-rule);
+  background: var(--chrome-bg-solid);
+  overflow: hidden;
+}
+
+.mg-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--paper-rule);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  color: var(--paper-muted);
+}
+
+.mg-code-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.mg-code-copy {
+  appearance: none;
+  border: 1px solid var(--paper-rule);
+  background: transparent;
+  color: var(--paper-muted);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mg-code-copy:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mg-code-pre {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--paper-text);
+  white-space: pre;
+}
+
+/* 10. Math Block */
+.mg-math-block {
+  margin: 4px 0;
+  padding: 14px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--paper-rule);
+  background: var(--paper-bg);
+  text-align: center;
+  overflow-x: auto;
+}
+
+.mg-math-fallback {
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+  color: var(--paper-text);
+}
+
+/* 11. Image Block */
+.mg-image-wrap {
+  margin: 4px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mg-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--paper-rule);
+}
+
+.mg-image-missing {
+  width: 100%;
+  padding: 18px;
+  border-radius: 6px;
+  border: 1px dashed var(--paper-rule);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--paper-muted);
+  text-align: center;
+}
+
+/* 12. Disclosure Block (details / omission / accordion / solution) */
+.mg-disclosure {
+  border: 1px solid var(--paper-rule);
+  border-radius: 8px;
+  background: var(--paper-bg);
+  overflow: hidden;
+}
+
+.mg-disclosure--omission {
+  border-style: dashed;
+}
+
+.mg-disclosure-toggle {
+  appearance: none;
+  border: none;
+  background: var(--accent-soft);
+  color: var(--paper-text);
+  width: 100%;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.mg-disclosure-toggle * {
+  pointer-events: none;
+}
+
+.mg-disclosure-toggle:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.mg-disclosure-chevron {
+  flex-shrink: 0;
+  color: var(--accent);
+  transition: transform 140ms ease;
+}
+
+.mg-disclosure--open .mg-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.mg-disclosure-summary {
+  flex: 1;
+  min-width: 0;
+}
+
+.mg-disclosure-body {
+  padding: 14px 16px;
+  border-top: 1px solid var(--paper-rule);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mg-disclosure-body[hidden] {
+  display: none !important;
+}
+
+/* 13. Tabs Block */
+.mg-tabs {
+  border: 1px solid var(--paper-rule);
+  border-radius: 8px;
+  background: var(--paper-bg);
+  overflow: hidden;
+}
+
+.mg-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--paper-rule);
+  background: var(--chrome-bg-solid);
+}
+
+.mg-tab-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--paper-muted);
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.mg-tab-btn * {
+  pointer-events: none;
+}
+
+.mg-tab-btn--active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mg-tab-btn:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.mg-tab-panel {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mg-tab-panel[hidden] {
+  display: none !important;
+}
+
+/* 14. SVG Figure */
+.mg-svg-figure {
+  margin: 4px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mg-svg-stage {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.mg-svg-stage svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* 15. Raw Fragment */
+.mg-raw-fragment {
+  border: 1px solid var(--paper-rule);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  font-family: var(--font-ui);
+  font-size: 14.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.mg-raw-fragment--disabled,
+.mg-raw-fragment--disabled a {
+  pointer-events: none;
+}
+
+.mg-raw-fragment img,
+.mg-raw-fragment svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Inline Nodes */
+.mg-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--paper-text);
+}
+
+.mg-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--paper-rule);
+  background: var(--chrome-bg-solid);
+  color: var(--paper-text);
+}
+
+.mg-mark {
+  background: var(--accent-soft);
+  color: var(--paper-text);
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.mg-smallcaps {
+  font-variant-caps: small-caps;
+  letter-spacing: 0.03em;
+}
+
+.mg-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.2px;
+}
+
+.mg-link--interactive {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.mg-link--disabled {
+  pointer-events: none;
+  cursor: inherit;
+}
+
+.mg-inline-math {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0 3px;
+}
+
+.mg-inline-image {
+  display: inline-block;
+  vertical-align: middle;
+  max-height: 1.4em;
+  width: auto;
+}
+
+.mg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  margin: 0 2px;
+  border-radius: 999px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: baseline;
+  border: 1px solid var(--paper-rule);
+  background: var(--chrome-bg-solid);
+  color: var(--paper-text);
+}
+
+.mg-badge--accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mg-badge--muted {
+  color: var(--paper-muted);
+}
+
+/* Footnote Ref & Inline Popover */
+.mg-footnote-ref-wrap {
+  position: relative;
+  display: inline;
+}
+
+.mg-footnote-ref {
+  appearance: none;
+  border: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.mg-footnote-ref:disabled {
+  pointer-events: none;
+  cursor: inherit;
+}
+
+.mg-footnote-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 35;
+  width: 310px;
+  max-width: 80vw;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  color: var(--paper-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  font-weight: 400;
+}
+
+.mg-footnote-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--paper-rule);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--paper-muted);
+}
+
+.mg-footnote-popover-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--paper-muted);
+  cursor: pointer;
+  padding: 2px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+}
+
+.mg-footnote-popover-close:hover {
+  color: var(--accent);
+}
+
+.mg-footnote-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* DocFindBar — Floating Ctrl+F Pill anchored below top-right bar */
+.mg-find-bar {
+  position: fixed;
+  top: 62px;
+  right: 16px;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  font-family: var(--font-ui);
+  color: var(--paper-text);
+  max-width: calc(100vw - 32px);
+}
+
+.mg-find-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.mg-find-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--paper-muted);
+  pointer-events: none;
+}
+
+.mg-find-input {
+  width: 210px;
+  height: 28px;
+  padding: 0 8px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--chrome-border);
+  background: var(--paper-bg);
+  color: var(--paper-text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.mg-find-input:focus {
+  border-color: var(--accent);
+}
+
+.mg-find-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--paper-muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.mg-find-hidden-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.mg-find-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--paper-text);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.mg-find-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-find-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* OutlinePopover — Minimal ListTree toggle in top chrome */
+.mg-outline-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mg-outline-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  width: 276px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 13px;
+  background: var(--chrome-bg-solid);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--chrome-shadow);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-ui);
+}
+
+.mg-outline-header {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--paper-muted);
+  border-bottom: 1px solid var(--paper-rule);
+  margin-bottom: 4px;
+}
+
+.mg-outline-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--paper-text);
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.38;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mg-outline-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mg-outline-item--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (max-width: 920px) {
+  .mg-block-doc-inner {
+    padding: 44px 42px 44px;
+  }
+
+  .mg-find-bar {
+    top: 104px;
+    right: 10px;
+  }
+
+  .mg-find-input {
+    width: 150px;
+  }
+}

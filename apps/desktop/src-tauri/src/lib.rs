@@ -46,10 +46,12 @@ fn save_document_bundle(
     highlights_json: String,
     callouts_json: String,
     stickies_json: String,
+    text_boxes_json: Option<String>,
     view_state_json: Option<String>,
     device_id: String,
     pdf_bytes: Option<Vec<u8>>,
     snapshot_html: Option<String>,
+    block_doc_json: Option<String>,
 ) -> Result<(), String> {
     storage::save_bundle(
         &PathBuf::from(library_dir),
@@ -60,10 +62,12 @@ fn save_document_bundle(
         &highlights_json,
         &callouts_json,
         &stickies_json,
+        text_boxes_json.as_deref(),
         view_state_json.as_deref(),
         &device_id,
         pdf_bytes.as_deref(),
         snapshot_html.as_deref(),
+        block_doc_json.as_deref(),
     )
 }
 
@@ -101,6 +105,49 @@ fn compute_page_breaks(
     paginator::compute_paragraph_aware_breaks(&blocks, total_height, target_height, min_page_height)
 }
 
+fn validate_external_url(url: &str) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL contains invalid control characters or whitespace".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    validate_external_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL: {e}"))?;
+        return Ok(());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -115,8 +162,28 @@ pub fn run() {
             list_library_documents,
             delete_document_bundle,
             search_library,
-            compute_page_breaks
+            compute_page_breaks,
+            open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Marginalia");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validates_external_http_urls_and_rejects_unsafe_inputs() {
+        assert!(validate_external_url("https://example.com/path?a=1#frag").is_ok());
+        assert!(validate_external_url("http://localhost:3000/test").is_ok());
+        assert!(validate_external_url("HTTPS://LENSACADEMY.ORG/a").is_ok());
+
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("ftp://example.com").is_err());
+        assert!(validate_external_url("https://example.com/with space").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_url("https://example.com/\0foo").is_err());
+    }
 }

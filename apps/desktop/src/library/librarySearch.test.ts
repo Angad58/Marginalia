@@ -97,4 +97,164 @@ describe("Cross-Library Global Search", () => {
     expect(tagHits).toHaveLength(1);
     expect(tagHits[0]?.docId).toBe("book-1");
   });
+
+  it("searches blockDoc body blocks, nested disclosures/tabs, and footnotes while ignoring hidden-chrome/markup noise", () => {
+    const blockLibrary: StoredDocumentBundle[] = [
+      {
+        meta: {
+          id: "ir-doc-1",
+          title: "AI Timelines Module",
+          source: "web",
+          sourceUrl: "https://lensacademy.org/timelines",
+          captureMode: "block-ir",
+          pageCount: 2,
+          tags: [],
+          createdAt: "2026-12-20T00:00:00Z",
+          updatedAt: "2026-12-20T00:00:00Z",
+        },
+        frames: [
+          {
+            id: "f-p1",
+            index: 0,
+            x: 0,
+            y: 0,
+            width: 820,
+            height: 1040,
+            locked: true,
+            contentKind: "block-ir",
+            blockIds: ["b-h1", "b-disc"],
+          },
+          {
+            id: "f-p2",
+            index: 1,
+            x: 0,
+            y: 1080,
+            width: 820,
+            height: 1040,
+            locked: true,
+            contentKind: "block-ir",
+            blockIds: ["b-tabs", "b-raw", "b-svg"],
+          },
+        ],
+        strokes: [],
+        highlights: [],
+        stickies: [],
+        blockDoc: {
+          irVersion: 1,
+          title: "AI Timelines Module",
+          sourceUrl: "https://lensacademy.org/timelines",
+          capturedAt: "2026-12-20T00:00:00Z",
+          outline: [],
+          assets: {},
+          footnotes: {
+            "fn-1": [
+              {
+                id: "b-fn1",
+                type: "paragraph",
+                inlines: [{ type: "text", text: "Calibration footnote on algorithmic efficiency." }],
+              },
+            ],
+          },
+          blocks: [
+            {
+              id: "b-h1",
+              type: "heading",
+              level: 1,
+              inlines: [{ type: "text", text: "Compute Scaling Trajectories" }],
+            },
+            {
+              id: "b-disc",
+              type: "disclosure",
+              variant: "omission",
+              defaultOpen: false,
+              summary: [{ type: "text", text: "Omitted derivation" }],
+              children: [
+                {
+                  id: "b-disc-p",
+                  type: "paragraph",
+                  inlines: [
+                    {
+                      type: "text",
+                      text: "Chinchilla optimal allocation balances parameters and tokens.",
+                    },
+                  ],
+                },
+                {
+                  id: "b-disc-noise",
+                  type: "paragraph",
+                  inlines: [{ type: "text", text: "— End of omitted text —" }],
+                },
+              ],
+            },
+            {
+              id: "b-tabs",
+              type: "tabs",
+              defaultTabId: "t1",
+              tabs: [
+                {
+                  id: "t1",
+                  label: "Optimistic",
+                  children: [
+                    {
+                      id: "b-tab-p",
+                      type: "paragraph",
+                      inlines: [{ type: "text", text: "Rapid recursive self-improvement scenario." }],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              id: "b-raw",
+              type: "raw-fragment",
+              html: "<div class='tweet-chrome-secret'>css-noise-class</div>",
+              css: ".hidden-chrome-token { display: none; }",
+              fallbackText: "Tweet card discussing frontier benchmarks",
+            },
+            {
+              id: "b-svg",
+              type: "svg-figure",
+              svgMarkup: "<svg><g id='svg-internal-id-noise'/></svg>",
+              fallbackText: "Trajectory chart comparing FLOPs",
+            },
+          ],
+        },
+      },
+    ];
+
+    const discHits = searchLibraryBundles(blockLibrary, "chinchilla");
+    expect(discHits).toHaveLength(1);
+    expect(discHits[0]).toMatchObject({
+      docId: "ir-doc-1",
+      kind: "body",
+      blockId: "b-disc-p",
+      pageNumber: 1,
+    });
+    expect(discHits[0]?.snippet).toContain("Chinchilla optimal allocation");
+
+    const tabHits = searchLibraryBundles(blockLibrary, "recursive self-improvement");
+    expect(tabHits).toHaveLength(1);
+    expect(tabHits[0]).toMatchObject({
+      docId: "ir-doc-1",
+      kind: "body",
+      blockId: "b-tab-p",
+      pageNumber: 2,
+    });
+
+    const fnHits = searchLibraryBundles(blockLibrary, "algorithmic efficiency");
+    expect(fnHits).toHaveLength(1);
+    expect(fnHits[0]).toMatchObject({
+      docId: "ir-doc-1",
+      kind: "body",
+      blockId: "b-fn1",
+      pageNumber: 2,
+    });
+
+    // Fallback text is searchable, while raw HTML/CSS/SVG/omission-footer chrome is ignored
+    expect(searchLibraryBundles(blockLibrary, "frontier benchmarks")).toHaveLength(1);
+    expect(searchLibraryBundles(blockLibrary, "tweet-chrome-secret")).toHaveLength(0);
+    expect(searchLibraryBundles(blockLibrary, "hidden-chrome-token")).toHaveLength(0);
+    expect(searchLibraryBundles(blockLibrary, "svg-internal-id-noise")).toHaveLength(0);
+    expect(searchLibraryBundles(blockLibrary, "End of omitted text")).toHaveLength(0);
+  });
 });

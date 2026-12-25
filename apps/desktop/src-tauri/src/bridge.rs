@@ -4,7 +4,7 @@ use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
 
 const BRIDGE_ADDR: &str = "127.0.0.1:47821";
-const MAX_BODY_BYTES: usize = 30 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 40 * 1024 * 1024;
 
 fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
@@ -67,7 +67,10 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
     }
 
     if method == "POST"
-        && (path == "/api/clip/html" || path == "/api/clip/pdf" || path == "/api/clip/status")
+        && (path == "/api/clip/html"
+            || path == "/api/clip/pdf"
+            || path == "/api/clip/blocks"
+            || path == "/api/clip/status")
     {
         if content_length == 0 || content_length > MAX_BODY_BYTES {
             write_http_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Invalid body length"}"#);
@@ -87,6 +90,8 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
 
         let event_name = if path == "/api/clip/pdf" {
             "marginalia://clip-pdf"
+        } else if path == "/api/clip/blocks" {
+            "marginalia://clip-blocks"
         } else if path == "/api/clip/status" {
             "marginalia://clip-status"
         } else {

@@ -8,7 +8,9 @@
     "http://127.0.0.1:47821/*",
     "http://127.0.0.1:1420/*",
     "http://localhost:47821/*",
-    "http://localhost:1420/*"
+    "http://localhost:1420/*",
+    "https://*/*",
+    "http://*/*"
   ],
   "background": {
     "service_worker": "background.js",

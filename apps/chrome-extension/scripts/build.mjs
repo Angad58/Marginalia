@@ -91,12 +91,20 @@ fs.copyFileSync(path.join(root, "src", "popup.css"), path.join(dist, "popup.css"
 await esbuild.build({
   entryPoints: [
     path.join(root, "src", "background.ts"),
-    path.join(root, "src", "content.ts"),
     path.join(root, "src", "popup.ts"),
   ],
   outdir: dist,
   bundle: true,
   format: "esm",
+  target: "chrome120",
+  minify: false,
+});
+
+await esbuild.build({
+  entryPoints: [path.join(root, "src", "content.ts")],
+  outfile: path.join(dist, "content.js"),
+  bundle: true,
+  format: "iife",
   target: "chrome120",
   minify: false,
 });

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlignLeft,
   ArrowRight,
   BookOpen,
   Check,
@@ -28,6 +29,7 @@ import { searchLibraryBundles, type GlobalSearchHit } from "./librarySearch";
 export interface DocumentJumpTarget {
   highlightId?: string;
   stickyId?: string;
+  blockId?: string;
 }
 
 interface BookshelfViewProps {
@@ -460,12 +462,15 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                       onOpenDocument(hit.docId, {
                         highlightId: hit.highlightId,
                         stickyId: hit.stickyId,
+                        blockId: hit.blockId,
                       });
                     }}
                   >
                     <span className={`search-hit-badge search-hit-badge--${hit.kind}`}>
                       {hit.kind === "sticky" ? (
                         <StickyNote size={12} />
+                      ) : hit.kind === "body" ? (
+                        <AlignLeft size={12} />
                       ) : hit.kind === "document" ? (
                         hit.docSource === "pdf" ? (
                           <FileText size={12} />
@@ -484,7 +489,9 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                             ? "Highlight"
                             : hit.kind === "sticky"
                               ? "Sticky Note"
-                              : sourceLabel(hit.docSource)}
+                              : hit.kind === "body"
+                                ? "Body"
+                                : sourceLabel(hit.docSource)}
                       </span>
                     </span>
 

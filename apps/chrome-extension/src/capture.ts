@@ -8,7 +8,7 @@ export interface CaptureOptions {
   expandDropdowns: boolean;
 }
 
-const CONSERVATIVE_CLUTTER_SELECTORS = [
+export const CONSERVATIVE_CLUTTER_SELECTORS = [
   "ins.adsbygoogle",
   "[id^='google_ads']",
   "[id^='div-gpt-ad']",
@@ -27,13 +27,13 @@ const CONSERVATIVE_CLUTTER_SELECTORS = [
 // STRICT semantic selectors only — NEVER use fuzzy `[class*='outline']` or `[class*='sidebar']`
 // wildcards because Tailwind (`outline-none`) and Shadcn (`group/sidebar-wrapper`) put those
 // tokens on root app shells and article viewports, which would delete the entire article!
-const NAV_CHROME_SELECTOR =
+export const NAV_CHROME_SELECTOR =
   "nav, aside, header[role='banner'], footer[role='contentinfo'], [role='navigation'], [role='complementary'], [role='menubar'], [role='toolbar'], [role='tree'], [role='tablist'], [data-mg-overlay]";
 
-const FLOATING_POPOVER_SELECTOR =
+export const FLOATING_POPOVER_SELECTOR =
   "[role='dialog'], [role='alertdialog'], [role='menu'], [role='tooltip'], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-mg-overlay]";
 
-function absolutizeUrl(raw: string, baseHref: string): string {
+export function absolutizeUrl(raw: string, baseHref: string): string {
   try {
     return new URL(raw, baseHref).href;
   } catch {
@@ -64,7 +64,7 @@ function collectStylesheetText(doc: Document): { inlineCss: string; externalLink
   return { inlineCss: chunks.join("\n"), externalLinks };
 }
 
-function isLiveElementVisible(el: Element, win: Window): boolean {
+export function isLiveElementVisible(el: Element, win: Window): boolean {
   if (!(el instanceof HTMLElement || el instanceof SVGElement)) return true;
   if (el.hasAttribute("hidden")) return false;
   if (el.getAttribute("aria-hidden") === "true") return false;
@@ -287,10 +287,10 @@ export function extractVisibleTitle(root: HTMLElement, doc: Document, win: Windo
   return (doc.title || "Clipped Article").trim();
 }
 
-const DISCLOSURE_TEXT_RE =
+export const DISCLOSURE_TEXT_RE =
   /\[\s*(?:\.\.\.|…)\s*\]|^\s*(?:[>▸►▶›+]\s*)?(?:\.\.\.|…|omitted\b|show\s+more|read\s+more|see\s+more|view\s+more|expand\b|more\s+on\b|unfold\b|full\s+text|continue\s+reading|show\s+answer|show\s+solution|show\s+proof|show\s+hint|show\s+details|view\s+details|reveal\b)|omitted\s+for\s+brevity/i;
 
-const ALREADY_OPEN_OR_ACTION_RE =
+export const ALREADY_OPEN_OR_ACTION_RE =
   /\b(show\s+less|hide\b|collapse\b|close\b|copy\b|share\b|play\b|pause\b|listen\b|audio\b|hands-?free|next\b|prev(?:ious)?\b|back\b|login|log\s+in|sign\s+in|sign\s+up|subscribe|search\b|filter\b|menu\b|settings?\b|tutor\b|chat\b|ask\b|help\b|feedback\b|download\b|print\b|bookmark|save\b|like\b|edit\b|delete\b|submit\b|send\b)\b/i;
 
 function isSafeInArticleTrigger(el: HTMLElement, win: Window): boolean {
