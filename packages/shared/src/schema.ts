@@ -78,7 +78,7 @@ export const TextHighlightSchema = z.object({
   exactText: z.string(),
   contextBefore: z.string().default(""),
   contextAfter: z.string().default(""),
-  source: z.enum(["pen-underline", "mouse-highlight"]),
+  source: z.enum(["pen-underline", "mouse-highlight", "pen-circle", "pen-mark"]),
   linkedStrokeIds: z.array(z.string()).default([]),
   color: z.string().min(1),
   anchor: AnchorRefSchema.optional(),
@@ -111,6 +111,7 @@ export const StickyAnchorSchema = z.object({
   id: z.string().min(1),
   pageId: z.string().min(1),
   highlightId: z.string().optional(),
+  strokeId: z.string().optional(),
   point: z.object({ x: z.number(), y: z.number() }),
   anchor: AnchorRefSchema.optional(),
 });
@@ -175,6 +176,22 @@ export const DocumentMetaSchema = z.object({
   updatedAt: z.string(),
 });
 export type DocumentMeta = z.infer<typeof DocumentMetaSchema>;
+
+export const BookmarkEntrySchema = z.object({
+  id: z.string().min(1),
+  pageId: z.string().min(1),
+  pageIndex: z.number().int().nonnegative(),
+  cameraX: z.number(),
+  cameraY: z.number(),
+  scale: z.number().positive(),
+  label: z.string().default(""),
+  note: z.string().default(""),
+  kind: z.enum(["auto", "manual"]).default("manual"),
+  blockId: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type BookmarkEntry = z.infer<typeof BookmarkEntrySchema>;
 
 export const ViewStateSchema = z.object({
   deviceId: z.string().min(1),
