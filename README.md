@@ -15,13 +15,13 @@
 
 ---
 
-## Downloads (v0.2.0)
+## Downloads (v0.3.0)
 
-Pre-built Windows installers and the companion Chrome extension are committed directly in [`releases/v0.2.0/`](releases/v0.2.0/):
+Pre-built Windows installers and the companion Chrome extension are committed directly in [`releases/v0.3.0/`](releases/v0.3.0/):
 
-- **Windows NSIS Installer (`.exe`, 2.69 MiB):** [Marginalia_v0.2.0_x64-setup.exe](releases/v0.2.0/Marginalia_v0.2.0_x64-setup.exe)
-- **Windows MSI Installer (`.msi`, 3.61 MiB):** [Marginalia_v0.2.0_x64_en-US.msi](releases/v0.2.0/Marginalia_v0.2.0_x64_en-US.msi)
-- **Chrome Extension (Unpacked `.zip`, 68 KB):** [Marginalia_v0.2.0_chrome-extension.zip](releases/v0.2.0/Marginalia_v0.2.0_chrome-extension.zip) — unzip and load via `chrome://extensions` → **Developer mode** → **Load unpacked**
+- **Windows NSIS Installer (`.exe`, 2.69 MiB):** [Marginalia_v0.3.0_x64-setup.exe](releases/v0.3.0/Marginalia_v0.3.0_x64-setup.exe)
+- **Windows MSI Installer (`.msi`, 3.62 MiB):** [Marginalia_v0.3.0_x64_en-US.msi](releases/v0.3.0/Marginalia_v0.3.0_x64_en-US.msi)
+- **Chrome Extension (Unpacked `.zip`, 70 KB):** [Marginalia_v0.3.0_chrome-extension.zip](releases/v0.3.0/Marginalia_v0.3.0_chrome-extension.zip) — unzip and load via `chrome://extensions` → **Developer mode** → **Load unpacked**
 
 ---
 

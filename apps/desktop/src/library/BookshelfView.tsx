@@ -811,10 +811,16 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                             >
                               {(() => {
                                 const autoBm = (bundle.bookmarks ?? []).find((b) => b.kind === "auto");
-                                const resumeSuffix =
-                                  autoBm && autoBm.pageIndex > 0
+                                const isMultiPage = meta.pageCount > 1;
+                                const resumeSuffix = !autoBm
+                                  ? ""
+                                  : isMultiPage && autoBm.pageIndex > 0
                                     ? ` · p. ${autoBm.pageIndex + 1}`
-                                    : "";
+                                    : !isMultiPage &&
+                                        typeof autoBm.scrollPercent === "number" &&
+                                        autoBm.scrollPercent >= 2
+                                      ? ` · ${Math.round(autoBm.scrollPercent)}%`
+                                      : "";
                                 return isActive
                                   ? `Continue Reading${resumeSuffix}`
                                   : `Open${resumeSuffix}`;

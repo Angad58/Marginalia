@@ -263,3 +263,20 @@
   color: var(--accent);
   flex-shrink: 0;
 }
+
+.mg-overflow-group-label {
+  padding: 5px 9px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--chrome-muted);
+  user-select: none;
+}
+
+.mg-overflow-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--chrome-border);
+  flex-shrink: 0;
+}

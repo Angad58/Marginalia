@@ -11,15 +11,20 @@ import type {
   TabItem,
 } from "@marginalia/shared";
 import {
-  ALREADY_OPEN_OR_ACTION_RE,
   CONSERVATIVE_CLUTTER_SELECTORS,
-  DISCLOSURE_TEXT_RE,
   FLOATING_POPOVER_SELECTOR,
   absolutizeUrl,
   extractVisibleTitle,
   findActiveVisibleArticleRoot,
   isLiveElementVisible,
 } from "./capture";
+import {
+  expandLazyDisclosures,
+  findDirectTriggerDisclosure,
+  findDisclosureInContainer,
+  type DisclosureHelpers,
+  type LazyDisclosureState,
+} from "./disclosureExtractor";
 
 // Keep [role="tablist"] extractable inside the article (unlike capture.ts's strip selector).
 const IR_NAV_CHROME_SELECTOR =
@@ -301,6 +306,7 @@ interface ExtractorCtx {
   footnoteKeys: Set<string>;
   anchorIndex: Map<string, string>;
   consumedElements: Set<Element>;
+  lazyState: LazyDisclosureState;
 }
 
 function nextBlockId(ctx: ExtractorCtx): string {
@@ -861,79 +867,6 @@ function isCalloutElement(el: Element): boolean {
   return false;
 }
 
-function findLensDisclosureParts(
-  el: Element,
-): { trigger: HTMLElement; panel: HTMLElement; defaultOpen: boolean; variant: "omission" | "accordion" | "solution" } | null {
-  // Lens Academy `[data-lens-collapsible="true"]`
-  if (el.hasAttribute("data-lens-collapsible")) {
-    const trigger = el.querySelector<HTMLElement>("button[aria-expanded], [role='button']");
-    const panel = el.querySelector<HTMLElement>("[data-collapsible]");
-    if (trigger && panel) {
-      const triggerText = normalizeText(trigger.textContent || "").trim();
-      const defaultOpen =
-        panel.getAttribute("data-collapsible") === "open" ||
-        trigger.getAttribute("aria-expanded") === "true";
-      const variant = /\[\s*(?:\.\.\.|…)\s*\]|omitted/i.test(triggerText)
-        ? "omission"
-        : /solution|answer|proof|hint/i.test(triggerText)
-          ? "solution"
-          : "accordion";
-      return { trigger, panel, defaultOpen, variant };
-    }
-  }
-
-  // Generic 2-child wrapper: [trigger, panel] where trigger is disclosure button
-  if (el.tagName === "DIV" || el.tagName === "SECTION") {
-    const children = Array.from(el.children).filter(
-      (c) => !isOmittedEndFooterButton(c) && !isAudioOrDialogControl(c),
-    );
-    if (children.length === 2) {
-      const first = children[0]!;
-      const second = children[1]!;
-      const btn =
-        first.tagName === "BUTTON" || first.getAttribute("role") === "button" || first.hasAttribute("aria-expanded")
-          ? (first as HTMLElement)
-          : first.children.length === 1 &&
-              (first.firstElementChild?.tagName === "BUTTON" ||
-                first.firstElementChild?.hasAttribute("aria-expanded") ||
-                first.firstElementChild?.getAttribute("role") === "button")
-            ? (first.firstElementChild as HTMLElement)
-            : null;
-      if (btn && !isAudioOrDialogControl(btn) && !isOmittedEndFooterButton(btn)) {
-        const text = normalizeText(btn.textContent || "").trim();
-        const hasDisclosureAttrs =
-          btn.hasAttribute("aria-expanded") ||
-          btn.hasAttribute("data-state") ||
-          second.hasAttribute("data-collapsible") ||
-          second.hasAttribute("data-state");
-        const isTextDisclosure = text.length > 0 && text.length <= 120 && DISCLOSURE_TEXT_RE.test(text);
-        if ((hasDisclosureAttrs || isTextDisclosure) && !ALREADY_OPEN_OR_ACTION_RE.test(text)) {
-          const isClosed =
-            btn.getAttribute("aria-expanded") === "false" ||
-            btn.getAttribute("data-state") === "closed" ||
-            second.getAttribute("data-collapsible") === "closed" ||
-            second.getAttribute("data-state") === "closed" ||
-            (second instanceof HTMLElement && second.style.display === "none") ||
-            second.hasAttribute("hidden");
-          const variant = /\[\s*(?:\.\.\.|…)\s*\]|omitted/i.test(text)
-            ? "omission"
-            : /solution|answer|proof|hint/i.test(text)
-              ? "solution"
-              : "accordion";
-          return {
-            trigger: btn,
-            panel: second as HTMLElement,
-            defaultOpen: !isClosed,
-            variant,
-          };
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
 function findTabsContainer(el: Element): { tablist: Element; panels: Element[] } | null {
   if (el.getAttribute("role") === "tablist") {
     // Standalone tablist whose panels are siblings in parent
@@ -1234,6 +1167,14 @@ const SEMANTIC_DISCLOSURE_PANEL_TAGS = new Set([
   "DETAILS",
 ]);
 
+const DISCLOSURE_HELPERS: DisclosureHelpers = {
+  navChromeSelector: IR_NAV_CHROME_SELECTOR,
+  isStyleOrLayoutVisible,
+  isAudioOrDialogControl,
+  isOmittedEndFooterButton,
+  normalizeText,
+};
+
 function extractBlocksFromElement(
   el: Element,
   ctx: ExtractorCtx,
@@ -1241,7 +1182,7 @@ function extractBlocksFromElement(
 ): Block[] {
   if (ctx.consumedElements.has(el)) return [];
 
-  // Allow explicitly closed disclosure panels to be extracted by findLensDisclosureParts/details,
+  // Allow explicitly closed disclosure panels to be extracted by disclosure extractors/details,
   // and do not reject activeRoot solely for having a 0x0 bounding rect.
   if (
     !skipSelfVisibility &&
@@ -1257,6 +1198,49 @@ function extractBlocksFromElement(
   }
 
   const tag = el.tagName;
+
+  // 0. Flat sibling / direct-trigger disclosure (e.g., heading or button controlling external panel by ID)
+  if (!ctx.consumedElements.has(el)) {
+    const directDisc = findDirectTriggerDisclosure(
+      el,
+      ctx.doc,
+      ctx.activeRoot,
+      ctx.lazyState,
+      DISCLOSURE_HELPERS,
+    );
+    if (directDisc && !ctx.consumedElements.has(directDisc.panel)) {
+      const id = nextBlockId(ctx);
+      registerAnchorsForElement(ctx, el, id);
+      const summary = trimInlinesWhitespace(parseInlineChildren(directDisc.trigger, ctx));
+      const prevInside = ctx.insideCollapsedPanel;
+      ctx.insideCollapsedPanel = true;
+      let children: Block[] = [];
+      try {
+        children = SEMANTIC_DISCLOSURE_PANEL_TAGS.has(directDisc.panel.tagName)
+          ? extractBlocksFromElement(directDisc.panel, ctx, true)
+          : extractBlocksFromContainerChildren(directDisc.panel, ctx);
+      } finally {
+        ctx.insideCollapsedPanel = prevInside;
+      }
+      ctx.consumedElements.add(directDisc.trigger);
+      ctx.consumedElements.add(directDisc.panel);
+      if (directDisc.extraConsumed) {
+        for (const extra of directDisc.extraConsumed) {
+          ctx.consumedElements.add(extra);
+        }
+      }
+      return [
+        {
+          id,
+          type: "disclosure",
+          variant: directDisc.variant,
+          summary: summary.length > 0 ? summary : [{ type: "text", text: "[...]" }],
+          defaultOpen: directDisc.defaultOpen,
+          children,
+        },
+      ];
+    }
+  }
 
   // 1. Heading
   if (/^H[1-6]$/.test(tag) || el.getAttribute("role") === "heading") {
@@ -1449,14 +1433,20 @@ function extractBlocksFromElement(
   }
 
   // 10. Custom / Lens Academy / ARIA / Radix disclosure
-  const disc = findLensDisclosureParts(el);
+  const disc = findDisclosureInContainer(
+    el,
+    ctx.doc,
+    ctx.activeRoot,
+    ctx.lazyState,
+    DISCLOSURE_HELPERS,
+  );
   if (disc) {
     const id = nextBlockId(ctx);
     registerAnchorsForElement(ctx, el, id);
     const summary = trimInlinesWhitespace(parseInlineChildren(disc.trigger, ctx));
     // Extract panel children EVEN IF panel is currently hidden/collapsed (`data-collapsible="closed"` / `grid-rows-[0fr]` / `display:none`)
     const prevInside = ctx.insideCollapsedPanel;
-    if (!disc.defaultOpen) ctx.insideCollapsedPanel = true;
+    ctx.insideCollapsedPanel = true;
     let children: Block[] = [];
     try {
       children = SEMANTIC_DISCLOSURE_PANEL_TAGS.has(disc.panel.tagName)
@@ -1464,6 +1454,13 @@ function extractBlocksFromElement(
         : extractBlocksFromContainerChildren(disc.panel, ctx);
     } finally {
       ctx.insideCollapsedPanel = prevInside;
+    }
+    ctx.consumedElements.add(disc.trigger);
+    ctx.consumedElements.add(disc.panel);
+    if (disc.extraConsumed) {
+      for (const extra of disc.extraConsumed) {
+        ctx.consumedElements.add(extra);
+      }
     }
     return [
       {
@@ -1720,89 +1717,6 @@ function harvestFootnotes(activeRoot: HTMLElement, ctx: ExtractorCtx): void {
   }
 }
 
-async function expandLazyInteractiveNodes(
-  activeRoot: HTMLElement,
-  win: Window,
-  useLayout: boolean,
-): Promise<() => void> {
-  const restoreActions: Array<() => void> = [];
-  const clicked = new Set<Element>();
-
-  // 1. Expand ONLY lazy Radix/React disclosures whose panel is missing or empty
-  const triggers = Array.from(
-    activeRoot.querySelectorAll<HTMLElement>(
-      "[aria-expanded='false'], [data-state='closed'], button, [role='button']",
-    ),
-  );
-  let clickedCount = 0;
-
-  for (const trigger of triggers) {
-    if (clickedCount >= 30) break;
-    if (clicked.has(trigger)) continue;
-    const hasPopup = trigger.getAttribute("aria-haspopup");
-    if ((hasPopup && hasPopup !== "false") || trigger.closest("[aria-haspopup]:not([aria-haspopup='false'])")) {
-      continue;
-    }
-    if (isAudioOrDialogControl(trigger) || isOmittedEndFooterButton(trigger)) continue;
-    if (trigger.closest(IR_NAV_CHROME_SELECTOR) || trigger.closest(FLOATING_POPOVER_SELECTOR)) continue;
-    if (trigger.closest("[role='tablist']")) continue;
-    if (!isStyleOrLayoutVisible(trigger, win, useLayout)) continue;
-
-    // If it already lives inside a Lens collapsible with populated `[data-collapsible]` panel, no click needed!
-    const lensParent = trigger.closest("[data-lens-collapsible]");
-    if (lensParent) {
-      const existingPanel = lensParent.querySelector("[data-collapsible]");
-      if (existingPanel && (existingPanel.textContent || "").trim().length > 0) {
-        continue;
-      }
-    }
-
-    const controlsId = trigger.getAttribute("aria-controls");
-    const controlledPanel = controlsId ? activeRoot.ownerDocument.getElementById(controlsId) : null;
-    if (controlledPanel && (controlledPanel.textContent || "").trim().length > 0) {
-      continue;
-    }
-
-    const sibling = trigger.nextElementSibling;
-    if (sibling && (sibling.textContent || "").trim().length > 0 && !sibling.matches("button")) {
-      continue;
-    }
-
-    const text = normalizeText(trigger.textContent || "").trim();
-    const isAttrTrigger =
-      trigger.getAttribute("aria-expanded") === "false" || trigger.getAttribute("data-state") === "closed";
-    if (!isAttrTrigger && (!text || text.length > 120 || !DISCLOSURE_TEXT_RE.test(text))) {
-      continue;
-    }
-    if (ALREADY_OPEN_OR_ACTION_RE.test(text) && !DISCLOSURE_TEXT_RE.test(text)) continue;
-
-    try {
-      trigger.click();
-      clicked.add(trigger);
-      clickedCount += 1;
-      restoreActions.push(() => {
-        try {
-          trigger.click();
-        } catch {
-          // ignore
-        }
-      });
-    } catch {
-      // ignore
-    }
-  }
-
-  if (clickedCount > 0) {
-    await new Promise((r) => win.setTimeout(r, 120));
-  }
-
-  return () => {
-    for (let i = restoreActions.length - 1; i >= 0; i--) {
-      restoreActions[i]!();
-    }
-  };
-}
-
 function resolveInternalLinksPass(blocks: Block[], anchorIndex: Map<string, string>): void {
   const resolveInlines = (inlines: InlineNode[]) => {
     for (const node of inlines) {
@@ -1914,6 +1828,8 @@ export async function extractBlockDocument(
   const title = extractBlockTitle(activeRoot, doc, win, useLayout);
   const sourceUrl = doc.location?.href || "https://example.com/";
 
+  const lazyState = await expandLazyDisclosures(activeRoot, win, useLayout, DISCLOSURE_HELPERS);
+
   const ctx: ExtractorCtx = {
     doc,
     win,
@@ -1930,15 +1846,15 @@ export async function extractBlockDocument(
     footnoteKeys: new Set(),
     anchorIndex: new Map(),
     consumedElements: new Set(),
+    lazyState,
   };
 
-  const restoreLazy = await expandLazyInteractiveNodes(activeRoot, win, useLayout);
   let blocks: Block[] = [];
   try {
     harvestFootnotes(activeRoot, ctx);
     blocks = extractBlocksFromElement(activeRoot, ctx);
   } finally {
-    restoreLazy();
+    lazyState.restore();
   }
 
   // Resolve forward internal links (#slug, anchor:block:slug) now that all blocks & anchors are indexed

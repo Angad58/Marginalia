@@ -12,16 +12,16 @@ export interface PanDelta {
 }
 
 /** Minimum horizontal delta (px) below which wobble is always suppressed when locked. */
-export const PAN_LOCK_SUPPRESS_MIN_PX = 12;
+export const PAN_LOCK_SUPPRESS_MIN_PX = 28;
 
 /** Horizontal-to-vertical ratio below which wobble is suppressed when locked. */
-export const PAN_LOCK_SUPPRESS_RATIO = 0.68;
+export const PAN_LOCK_SUPPRESS_RATIO = 1.6;
 
 /** Minimum horizontal delta (px) above which intentional horizontal gestures pass through. */
-export const PAN_LOCK_PASSTHROUGH_MIN_PX = 18;
+export const PAN_LOCK_PASSTHROUGH_MIN_PX = 42;
 
 /** Horizontal-to-vertical ratio above which intentional horizontal gestures pass through. */
-export const PAN_LOCK_PASSTHROUGH_RATIO = 1.35;
+export const PAN_LOCK_PASSTHROUGH_RATIO = 2.4;
 
 function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -37,9 +37,9 @@ function toFinite(value: number): number {
  * - `verticalLock === false`: returns `{ dx, dy }` unchanged.
  * - `verticalLock === true`:
  *   - Suppresses accidental horizontal wobble when
- *     `Math.abs(dx) < Math.max(12, Math.abs(dy) * 0.68)` (`dx -> 0`).
+ *     `Math.abs(dx) <= Math.max(28, Math.abs(dy) * 1.6)` (`dx -> 0`).
  *   - Passes intentional strong horizontal gestures through cleanly when
- *     `Math.abs(dx) > Math.max(18, Math.abs(dy) * 1.35)`.
+ *     `Math.abs(dx) >= Math.max(42, Math.abs(dy) * 2.4)`.
  *   - Smoothly ramps `dx` between the suppress and passthrough thresholds to avoid
  *     a jarring horizontal snap when transitioning into an intentional sideways drag.
  */
@@ -58,7 +58,7 @@ export function filterPanDelta(dx: number, dy: number, verticalLock: boolean): P
   const absDy = Math.abs(safeDy);
 
   const suppressThreshold = Math.max(PAN_LOCK_SUPPRESS_MIN_PX, absDy * PAN_LOCK_SUPPRESS_RATIO);
-  if (absDx < suppressThreshold) {
+  if (absDx <= suppressThreshold) {
     return {
       dx: 0,
       dy: normalizeZero(safeDy),
@@ -69,7 +69,7 @@ export function filterPanDelta(dx: number, dy: number, verticalLock: boolean): P
     PAN_LOCK_PASSTHROUGH_MIN_PX,
     absDy * PAN_LOCK_PASSTHROUGH_RATIO,
   );
-  if (absDx > passthroughThreshold) {
+  if (absDx >= passthroughThreshold) {
     return {
       dx: normalizeZero(safeDx),
       dy: normalizeZero(safeDy),

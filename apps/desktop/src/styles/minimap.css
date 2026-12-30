@@ -50,6 +50,37 @@
   overflow: hidden;
 }
 
+.doc-minimap-stage::before,
+.doc-minimap-stage::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.doc-minimap-stage::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--chrome-bg) 0%, transparent 100%);
+}
+
+.doc-minimap-stage::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--chrome-bg) 0%, transparent 100%);
+}
+
+.doc-minimap--can-scroll-up .doc-minimap-stage::before {
+  opacity: 1;
+}
+
+.doc-minimap--can-scroll-down .doc-minimap-stage::after {
+  opacity: 1;
+}
+
 .doc-minimap-canvas {
   display: block;
   width: 100%;
@@ -62,6 +93,7 @@
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 2;
   border-radius: 5px;
   background: var(--accent-soft);
   border: 1px solid var(--accent);
@@ -119,6 +151,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .doc-minimap,
+  .doc-minimap-stage::before,
+  .doc-minimap-stage::after,
   .doc-minimap-lens,
   .doc-minimap-lens-grip {
     transition: none;

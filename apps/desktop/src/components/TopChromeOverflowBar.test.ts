@@ -183,4 +183,24 @@ describe("partitionOverflowItems", () => {
       }
     }
   });
+
+  it("always places alwaysOverflow settings items into overflowItems and reserves trigger width", () => {
+    const items: TestAction[] = [
+      { id: "find", label: "Find", priority: 95 },
+      { id: "notes", label: "Notes", priority: 90 },
+      { id: "pan-lock", label: "Y-Pan Lock", priority: 80, alwaysOverflow: true },
+      { id: "pen-only", label: "Pencil-Only", priority: 65, alwaysOverflow: true },
+    ];
+    const widths = { find: 70, notes: 80, "pan-lock": 90, "pen-only": 90 };
+
+    // Wide container: find & notes stay inline, pan-lock & pen-only stay inside Gear menu
+    const wide = partitionOverflowItems(items, 500, widths, 34, 6);
+    expect(wide.inlineItems.map((i) => i.id)).toEqual(["find", "notes"]);
+    expect(wide.overflowItems.map((i) => i.id)).toEqual(["pan-lock", "pen-only"]);
+
+    // Tight container (150px): trigger (34) + find (70+6=76) = 110 <= 150; notes (80+6) would exceed 150
+    const tight = partitionOverflowItems(items, 150, widths, 34, 6);
+    expect(tight.inlineItems.map((i) => i.id)).toEqual(["find"]);
+    expect(tight.overflowItems.map((i) => i.id)).toEqual(["notes", "pan-lock", "pen-only"]);
+  });
 });

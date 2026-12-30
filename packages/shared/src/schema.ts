@@ -188,6 +188,10 @@ export const BookmarkEntrySchema = z.object({
   note: z.string().default(""),
   kind: z.enum(["auto", "manual"]).default("manual"),
   blockId: z.string().optional(),
+  anchor: AnchorRefSchema.optional(),
+  lineY: z.number().optional(),
+  excerpt: z.string().optional(),
+  scrollPercent: z.number().min(0).max(100).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

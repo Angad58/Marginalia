@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Check, MoreHorizontal } from "lucide-react";
+import { Check, Settings } from "lucide-react";
 import "../styles/overflowBar.css";
 
 export interface OverflowActionItem {
@@ -15,6 +15,14 @@ export interface OverflowActionItem {
   title?: string;
   /** Higher numeric priority stays inline longer; ties preserve original item order. */
   priority: number;
+  /** When true, item always lives inside the Gear settings popover rather than inline. */
+  alwaysOverflow?: boolean;
+  /** Optional section header when rendered inside the Gear popover (e.g. "Reading & Input"). */
+  group?: string;
+  /** When true, clicking this toggle inside the popover keeps the menu open for quick adjustments. */
+  keepOpenOnClick?: boolean;
+  /** Controls whether an active state shows the subtle dot on the Gear trigger button. */
+  highlightTriggerDot?: boolean;
   active?: boolean;
   badge?: string | number;
   disabled?: boolean;
@@ -27,6 +35,7 @@ export interface OverflowActionItem {
 export interface PartitionableOverflowItem {
   id: string;
   priority: number;
+  alwaysOverflow?: boolean;
 }
 
 export interface OverflowPartitionResult<
@@ -83,25 +92,31 @@ export function partitionOverflowItems<T extends PartitionableOverflowItem>(
   const safeGap = Number.isFinite(gapPx) ? Math.max(0, gapPx) : 0;
 
   const widths = items.map((item, idx) => resolveItemWidth(item, idx, itemWidthsPx));
+  const hasAlwaysOverflow = items.some((item) => Boolean(item.alwaysOverflow));
 
-  // Fast path: check if every item fits inline without needing the overflow button
-  let totalAllWidth = 0;
-  for (let i = 0; i < widths.length; i += 1) {
-    totalAllWidth += widths[i]!;
-  }
-  if (widths.length > 1) {
-    totalAllWidth += (widths.length - 1) * safeGap;
+  // Fast path: check if every candidate inline item fits without needing overflow
+  if (!hasAlwaysOverflow) {
+    let totalAllWidth = 0;
+    for (let i = 0; i < widths.length; i += 1) {
+      totalAllWidth += widths[i]!;
+    }
+    if (widths.length > 1) {
+      totalAllWidth += (widths.length - 1) * safeGap;
+    }
+
+    if (totalAllWidth <= safeAvailable) {
+      return {
+        inlineItems: [...items],
+        overflowItems: [],
+      };
+    }
   }
 
-  if (totalAllWidth <= safeAvailable) {
-    return {
-      inlineItems: [...items],
-      overflowItems: [],
-    };
-  }
-
-  // Overflow button is required: rank items by priority DESC (ties keep earlier items first)
-  const rankedIndices = items.map((_, index) => index);
+  // Trigger button is required (either alwaysOverflow items exist or inline candidates overflow):
+  // rank non-alwaysOverflow items by priority DESC (ties keep earlier items first)
+  const rankedIndices = items
+    .map((_, index) => index)
+    .filter((index) => !items[index]!.alwaysOverflow);
   rankedIndices.sort((a, b) => {
     const priorityDiff = items[b]!.priority - items[a]!.priority;
     if (priorityDiff !== 0) return priorityDiff;
@@ -234,7 +249,7 @@ export const TopChromeOverflowBar: React.FC<TopChromeOverflowBarProps> = ({
   trailing,
   className = "",
   ariaLabel = "Document controls",
-  overflowMenuLabel = "More actions",
+  overflowMenuLabel = "Settings & more",
   gapPx = 6,
   maxWidthPx,
 }) => {
@@ -381,9 +396,51 @@ export const TopChromeOverflowBar: React.FC<TopChromeOverflowBarProps> = ({
   }, [menuOpen]);
 
   const hasActiveOverflowItem = useMemo(
-    () => overflowItems.some((item) => Boolean(item.active)),
+    () =>
+      overflowItems.some((item) =>
+        item.highlightTriggerDot !== undefined
+          ? Boolean(item.highlightTriggerDot)
+          : !item.alwaysOverflow && Boolean(item.active),
+      ),
     [overflowItems],
   );
+
+  // Organize overflow popover into clean groups:
+  // 1) Dynamically spilled primary actions first (when narrow/portrait)
+  // 2) Always-overflow settings grouped by their `group` heading
+  const groupedOverflowSections = useMemo(() => {
+    const spilled = overflowItems.filter((item) => !item.alwaysOverflow);
+    const pinned = overflowItems.filter((item) => Boolean(item.alwaysOverflow));
+    const sections: Array<{ label: string | null; items: OverflowActionItem[] }> = [];
+
+    if (spilled.length > 0) {
+      sections.push({
+        label: pinned.length > 0 ? "Quick Actions" : null,
+        items: spilled,
+      });
+    }
+
+    const pinnedGroupOrder: string[] = [];
+    const pinnedByGroup = new Map<string, OverflowActionItem[]>();
+    for (const item of pinned) {
+      const key = item.group ?? "";
+      if (!pinnedByGroup.has(key)) {
+        pinnedGroupOrder.push(key);
+        pinnedByGroup.set(key, []);
+      }
+      pinnedByGroup.get(key)!.push(item);
+    }
+
+    for (const key of pinnedGroupOrder) {
+      const groupItems = pinnedByGroup.get(key)!;
+      sections.push({
+        label: key || (sections.length > 0 ? "Settings" : null),
+        items: groupItems,
+      });
+    }
+
+    return sections;
+  }, [overflowItems]);
 
   return (
     <div
@@ -455,7 +512,7 @@ export const TopChromeOverflowBar: React.FC<TopChromeOverflowBarProps> = ({
             aria-haspopup="menu"
             onClick={() => setMenuOpen((prev) => !prev)}
           >
-            <MoreHorizontal size={15} aria-hidden="true" />
+            <Settings size={15} aria-hidden="true" />
             {hasActiveOverflowItem && !menuOpen && (
               <span className="mg-overflow-trigger-dot" aria-hidden="true" />
             )}
@@ -467,50 +524,62 @@ export const TopChromeOverflowBar: React.FC<TopChromeOverflowBarProps> = ({
               role="menu"
               aria-label={overflowMenuLabel}
             >
-              {overflowItems.map((item) => {
-                const hasBadge = item.badge !== undefined && item.badge !== "";
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role={item.active !== undefined ? "menuitemcheckbox" : "menuitem"}
-                    aria-checked={item.active !== undefined ? item.active : undefined}
-                    className={[
-                      "mg-overflow-menu-item",
-                      item.active ? "mg-overflow-menu-item--active" : "",
-                      item.danger ? "mg-overflow-menu-item--danger" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    title={item.title ?? item.label}
-                    disabled={item.disabled}
-                    onClick={() => {
-                      if (item.disabled) return;
-                      item.onClick();
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <span className="mg-overflow-menu-icon" aria-hidden="true">
-                      {item.icon}
-                    </span>
-                    <span className="mg-overflow-menu-label">{item.label}</span>
-                    {(hasBadge || item.active) && (
-                      <span className="mg-overflow-menu-meta">
-                        {hasBadge && (
-                          <span className="mg-overflow-badge">{item.badge}</span>
+              {groupedOverflowSections.map((section, sectionIdx) => (
+                <React.Fragment key={section.label ?? `section-${sectionIdx}`}>
+                  {sectionIdx > 0 && <div className="mg-overflow-divider" role="separator" />}
+                  {section.label && (
+                    <div className="mg-overflow-group-label" role="presentation">
+                      {section.label}
+                    </div>
+                  )}
+                  {section.items.map((item) => {
+                    const hasBadge = item.badge !== undefined && item.badge !== "";
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role={item.active !== undefined ? "menuitemcheckbox" : "menuitem"}
+                        aria-checked={item.active !== undefined ? item.active : undefined}
+                        className={[
+                          "mg-overflow-menu-item",
+                          item.active ? "mg-overflow-menu-item--active" : "",
+                          item.danger ? "mg-overflow-menu-item--danger" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        title={item.title ?? item.label}
+                        disabled={item.disabled}
+                        onClick={() => {
+                          if (item.disabled) return;
+                          item.onClick();
+                          if (!item.keepOpenOnClick) {
+                            setMenuOpen(false);
+                          }
+                        }}
+                      >
+                        <span className="mg-overflow-menu-icon" aria-hidden="true">
+                          {item.icon}
+                        </span>
+                        <span className="mg-overflow-menu-label">{item.label}</span>
+                        {(hasBadge || item.active) && (
+                          <span className="mg-overflow-menu-meta">
+                            {hasBadge && (
+                              <span className="mg-overflow-badge">{item.badge}</span>
+                            )}
+                            {item.active && (
+                              <Check
+                                size={14}
+                                className="mg-overflow-menu-check"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </span>
                         )}
-                        {item.active && (
-                          <Check
-                            size={14}
-                            className="mg-overflow-menu-check"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                      </button>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
             </div>
           )}
         </div>

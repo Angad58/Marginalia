@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Bookmark, BookMarked, Search, StickyNote as StickyIcon, Trash2, X } from "lucide-react";
 import type { BookmarkEntry, PageFrame, StickyNote, TextHighlight } from "@marginalia/shared";
+import { formatBookmarkLocation } from "../documents/bookmarkAnchors";
 
 interface HighlightsDrawerProps {
   open: boolean;
@@ -316,7 +317,9 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
 
             {filteredBookmarks.map((bm) => {
               const pageNum = pageNumberById.get(bm.pageId) ?? bm.pageIndex + 1;
-              const title = bm.label.trim() || `Page ${pageNum} Bookmark`;
+              const loc = formatBookmarkLocation(bm, frames.length, pageNum);
+              const title = bm.label.trim() || bm.excerpt || `${loc} Bookmark`;
+              const showExcerpt = bm.excerpt && bm.excerpt.trim() !== title.trim();
               return (
                 <div
                   key={bm.id}
@@ -335,7 +338,7 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
                     <span className="highlight-card-badge">
                       <Bookmark size={12} />
                       <span>{bm.kind === "auto" ? "Reading Spot" : "Bookmark"}</span>
-                      <span>· Page {pageNum}</span>
+                      <span>· {loc}</span>
                     </span>
                     {onDeleteBookmark && (
                       <button
@@ -352,6 +355,9 @@ export const HighlightsDrawer: React.FC<HighlightsDrawerProps> = ({
                     )}
                   </div>
                   <p className="highlight-card-quote">{title}</p>
+                  {showExcerpt && (
+                    <div className="highlight-card-context">“{bm.excerpt}”</div>
+                  )}
                   {bm.note.trim() && (
                     <div className="highlight-card-context">{bm.note.trim()}</div>
                   )}

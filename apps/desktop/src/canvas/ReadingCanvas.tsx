@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GripHorizontal, StickyNote as StickyIcon, Trash2 } from "lucide-react";
+import { Bookmark, GripHorizontal, StickyNote as StickyIcon, Trash2 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   clampZoom,
@@ -16,6 +16,7 @@ import {
   type BlockAnchor,
   type BlockBox,
   type BlockLayoutContext,
+  type BookmarkEntry,
   type CameraState,
   type InkPoint,
   type InkStroke,
@@ -34,6 +35,7 @@ import { TextBoxLayer } from "../annotations/TextBoxLayer";
 import { BlockDocumentView } from "../documents/BlockDocumentView";
 import type { BlockWordSpan } from "../documents/blockLayoutMap";
 import { BlockLayoutRegistry } from "../documents/blockLayoutMap";
+import { resolveBookmarkWorldPosition } from "../documents/bookmarkAnchors";
 import { DemoPageContent } from "../documents/DemoBookPages";
 import { PdfPageView } from "../documents/PdfPageView";
 import { WebSnapshotView } from "../documents/WebSnapshotView";
@@ -142,6 +144,9 @@ interface ReadingCanvasProps {
   onMeasuredBlockPageHeight?: (pageId: string, height: number) => void;
   blockLayoutRegistryRef?: React.MutableRefObject<BlockLayoutRegistry | null>;
   pulsingBlockId?: string | null;
+  bookmarks?: BookmarkEntry[];
+  onJumpToBookmark?: (bm: BookmarkEntry) => void;
+  onBookmarkHighlight?: (highlight: TextHighlight) => void;
 }
 
 const PALM_REJECTION_WINDOW_MS = 380;
@@ -231,6 +236,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
   onMeasuredBlockPageHeight,
   blockLayoutRegistryRef,
   pulsingBlockId,
+  bookmarks = [],
+  onJumpToBookmark,
+  onBookmarkHighlight,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const worldLayerRef = useRef<HTMLDivElement | null>(null);
@@ -3017,6 +3025,36 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}
         />
+
+        {/* Subtle clickable margin bookmark ribbons anchored to their exact line */}
+        {bookmarks
+          .filter((bm) => bm.kind === "manual")
+          .map((bm) => {
+            const resolved = resolveBookmarkWorldPosition(bm, frames, layoutCtx);
+            if (resolved.hiddenByBlockId || !resolved.frame) return null;
+            const flagLeft = resolved.frame.x - 14;
+            const flagTop = resolved.worldY;
+            const tip = bm.note
+              ? `${bm.label || bm.excerpt || "Bookmark"} — ${bm.note}`
+              : bm.label || bm.excerpt || "Line bookmark";
+            return (
+              <button
+                key={bm.id}
+                type="button"
+                className="bookmark-margin-flag"
+                style={{ left: flagLeft, top: flagTop }}
+                title={tip}
+                aria-label={`Jump to bookmark: ${bm.label || bm.excerpt || "Line mark"}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpToBookmark?.(bm);
+                }}
+              >
+                <Bookmark size={11} />
+              </button>
+            );
+          })}
       </div>
 
       {/* Canvas Select & Delete overlay boxes + floating Delete / Add-a-note bar */}
@@ -3048,17 +3086,33 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = React.memo(({
               {selectionOverlay.count} selected
             </span>
             {selectionOverlay.singleHighlight && (
-              <button
-                type="button"
-                className="selection-action-btn"
-                onClick={() => {
-                  onCreateStickyForHighlight(selectionOverlay.singleHighlight!);
-                  setSelectedHighlightIds([]);
-                }}
-              >
-                <StickyIcon size={13} />
-                <span>Add a note</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="selection-action-btn"
+                  onClick={() => {
+                    onCreateStickyForHighlight(selectionOverlay.singleHighlight!);
+                    setSelectedHighlightIds([]);
+                  }}
+                >
+                  <StickyIcon size={13} />
+                  <span>Add a note</span>
+                </button>
+                {onBookmarkHighlight && (
+                  <button
+                    type="button"
+                    className="selection-action-btn"
+                    title="Bookmark this exact line"
+                    onClick={() => {
+                      onBookmarkHighlight(selectionOverlay.singleHighlight!);
+                      setSelectedHighlightIds([]);
+                    }}
+                  >
+                    <Bookmark size={13} />
+                    <span>Bookmark line</span>
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

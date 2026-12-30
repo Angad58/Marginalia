@@ -64,6 +64,13 @@ import {
   type OverflowActionItem,
 } from "./components/TopChromeOverflowBar";
 import { BlockLayoutRegistry } from "./documents/blockLayoutMap";
+import {
+  READING_LINE_VIEWPORT_RATIO,
+  buildBookmarkFromHighlight,
+  captureReadingLineSpot,
+  formatBookmarkLocation,
+  resolveBookmarkWorldPosition,
+} from "./documents/bookmarkAnchors";
 import { INITIAL_DEMO_FRAMES } from "./documents/DemoBookPages";
 import {
   computeBlockAwarePageSplits,
@@ -401,9 +408,6 @@ export function App() {
   const [addMenuOpen, setAddMenuOpen] = useState<boolean>(false);
   const [isOpeningPdf, setIsOpeningPdf] = useState<boolean>(false);
   const [handoffState, setHandoffState] = useState<{ label: string; detail: string } | null>(null);
-  const [holdingClear, setHoldingClear] = useState<boolean>(false);
-  const clearHoldTimerRef = useRef<number | null>(null);
-  const clearHoldFiredRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -2137,50 +2141,73 @@ export function App() {
     setCamera(next);
   }, [camera, frames]);
 
-  const currentReadingPage = useMemo(() => {
-    if (frames.length === 0) return { frame: undefined as PageFrame | undefined, pageNumber: 1 };
-    const midWorldY = (window.innerHeight * 0.42 - camera.y) / Math.max(0.1, camera.scale);
-    let best = frames[0]!;
-    let bestDist = Infinity;
-    for (const f of frames) {
-      const clampedY = Math.max(f.y, Math.min(f.y + f.height, midWorldY));
-      const d = Math.abs(clampedY - midWorldY);
-      if (d < bestDist) {
-        bestDist = d;
-        best = f;
-      }
-    }
-    return { frame: best, pageNumber: best.index + 1 };
-  }, [camera.scale, camera.y, frames]);
+  const currentReadingLine = useMemo(
+    () =>
+      captureReadingLineSpot({
+        frames,
+        camera,
+        viewportHeight: typeof window !== "undefined" ? window.innerHeight : 900,
+        blockLayoutRegistry: blockLayoutRegistryRef.current,
+        wordSpansByPage: wordSpansMapRef.current,
+        blockDoc,
+      }),
+    [blockDoc, camera, frames],
+  );
 
-  // Auto-save the "auto" reading-state bookmark whenever camera settles on a page
+  const currentReadingPage = useMemo(() => {
+    if (currentReadingLine) {
+      return { frame: currentReadingLine.frame, pageNumber: currentReadingLine.pageIndex + 1 };
+    }
+    if (frames.length === 0) return { frame: undefined as PageFrame | undefined, pageNumber: 1 };
+    return { frame: frames[0], pageNumber: frames[0]!.index + 1 };
+  }, [currentReadingLine, frames]);
+
+  // Auto-save the "auto" line-anchored reading-spot bookmark whenever camera settles
   useEffect(() => {
     if (!hydrated || activeView !== "reader" || frames.length === 0) return;
     const timer = window.setTimeout(() => {
-      const targetFrame = currentReadingPage.frame ?? frames[0];
-      if (!targetFrame) return;
+      const spot = captureReadingLineSpot({
+        frames: framesRef.current,
+        camera: cameraRef.current,
+        viewportHeight: window.innerHeight,
+        blockLayoutRegistry: blockLayoutRegistryRef.current,
+        wordSpansByPage: wordSpansMapRef.current,
+        blockDoc: blockDocRef.current,
+      });
+      if (!spot) return;
       const now = new Date().toISOString();
+      const loc = formatBookmarkLocation(
+        { pageIndex: spot.pageIndex, scrollPercent: spot.scrollPercent },
+        framesRef.current.length,
+      );
       setBookmarks((prev) => {
         const existing = prev.find((b) => b.kind === "auto");
         if (
           existing &&
-          existing.pageId === targetFrame.id &&
-          Math.abs(existing.cameraX - camera.x) < 4 &&
-          Math.abs(existing.cameraY - camera.y) < 4 &&
-          Math.abs(existing.scale - camera.scale) < 0.01
+          existing.pageId === spot.pageId &&
+          existing.blockId === spot.blockId &&
+          Math.abs((existing.lineY ?? 0) - spot.lineY) < 4 &&
+          Math.abs(existing.cameraX - cameraRef.current.x) < 4 &&
+          Math.abs(existing.cameraY - cameraRef.current.y) < 4 &&
+          Math.abs(existing.scale - cameraRef.current.scale) < 0.01
         ) {
           return prev;
         }
         const autoEntry: BookmarkEntry = {
           id: existing?.id ?? "bm-auto",
-          pageId: targetFrame.id,
-          pageIndex: targetFrame.index,
-          cameraX: camera.x,
-          cameraY: camera.y,
-          scale: camera.scale,
-          label: `Last read (Page ${targetFrame.index + 1})`,
+          pageId: spot.pageId,
+          pageIndex: spot.pageIndex,
+          cameraX: cameraRef.current.x,
+          cameraY: cameraRef.current.y,
+          scale: cameraRef.current.scale,
+          label: spot.excerpt ? `Last read · ${spot.excerpt}` : `Last read (${loc})`,
           note: "",
           kind: "auto",
+          blockId: spot.blockId,
+          anchor: spot.anchor,
+          lineY: spot.lineY,
+          excerpt: spot.excerpt,
+          scrollPercent: spot.scrollPercent,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         };
@@ -2189,43 +2216,131 @@ export function App() {
       });
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [activeView, camera.scale, camera.x, camera.y, currentReadingPage.frame, frames, hydrated]);
+  }, [activeView, camera.scale, camera.x, camera.y, frames, hydrated]);
 
-  const handleSaveManualBookmark = useCallback(
-    (label: string, note: string) => {
-      const targetFrame = currentReadingPage.frame ?? framesRef.current[0];
-      if (!targetFrame) return;
-      const now = new Date().toISOString();
-      const entry: BookmarkEntry = {
-        id: makeEntityId("bm"),
-        pageId: targetFrame.id,
-        pageIndex: targetFrame.index,
-        cameraX: cameraRef.current.x,
-        cameraY: cameraRef.current.y,
-        scale: cameraRef.current.scale,
-        label: label || `Page ${targetFrame.index + 1}`,
-        note,
-        kind: "manual",
-        createdAt: now,
-        updatedAt: now,
-      };
-      dirtyRef.current = true;
-      setBookmarks((prev) => [entry, ...prev]);
-      setStatusHint(`Bookmarked "${entry.label}" (Page ${entry.pageIndex + 1})`);
-      window.setTimeout(() => setStatusHint(null), 2000);
+  const handleSaveManualBookmark = useCallback((label: string, note: string) => {
+    const spot = captureReadingLineSpot({
+      frames: framesRef.current,
+      camera: cameraRef.current,
+      viewportHeight: window.innerHeight,
+      blockLayoutRegistry: blockLayoutRegistryRef.current,
+      wordSpansByPage: wordSpansMapRef.current,
+      blockDoc: blockDocRef.current,
+    });
+    if (!spot) return;
+    const now = new Date().toISOString();
+    const loc = formatBookmarkLocation(
+      { pageIndex: spot.pageIndex, scrollPercent: spot.scrollPercent },
+      framesRef.current.length,
+    );
+    const entry: BookmarkEntry = {
+      id: makeEntityId("bm"),
+      pageId: spot.pageId,
+      pageIndex: spot.pageIndex,
+      cameraX: cameraRef.current.x,
+      cameraY: cameraRef.current.y,
+      scale: cameraRef.current.scale,
+      label: label.trim() || spot.excerpt || loc,
+      note,
+      kind: "manual",
+      blockId: spot.blockId,
+      anchor: spot.anchor,
+      lineY: spot.lineY,
+      excerpt: spot.excerpt,
+      scrollPercent: spot.scrollPercent,
+      createdAt: now,
+      updatedAt: now,
+    };
+    dirtyRef.current = true;
+    setBookmarks((prev) => [entry, ...prev]);
+    setStatusHint(`Bookmarked line “${entry.label}” (${loc})`);
+    window.setTimeout(() => setStatusHint(null), 2200);
+  }, []);
+
+  const handleBookmarkHighlight = useCallback((highlight: TextHighlight) => {
+    const entry = buildBookmarkFromHighlight({
+      id: makeEntityId("bm"),
+      highlight,
+      frames: framesRef.current,
+      camera: cameraRef.current,
+    });
+    if (!entry) return;
+    dirtyRef.current = true;
+    setBookmarks((prev) => [entry, ...prev]);
+    const loc = formatBookmarkLocation(entry, framesRef.current.length);
+    setStatusHint(`Bookmarked line “${entry.label}” (${loc})`);
+    window.setTimeout(() => setStatusHint(null), 2200);
+  }, []);
+
+  const resolveMinimapBookmarkY = useCallback(
+    (bm: BookmarkEntry): number | null => {
+      const reg = blockLayoutRegistryRef.current;
+      const layoutCtx = reg
+        ? reg.toBlockLayoutContext(new Map(frames.map((f) => [f.id, f])))
+        : null;
+      const resolved = resolveBookmarkWorldPosition(bm, frames, layoutCtx);
+      return resolved.hiddenByBlockId ? null : resolved.worldY;
     },
-    [currentReadingPage.frame],
+    [frames],
   );
 
-  const handleJumpToBookmark = useCallback((bm: BookmarkEntry) => {
-    setCamera({
-      x: bm.cameraX,
-      y: bm.cameraY,
-      scale: bm.scale,
-    });
-    setStatusHint(`Jumped to ${bm.label || `Page ${bm.pageIndex + 1}`}`);
-    window.setTimeout(() => setStatusHint(null), 1600);
-  }, []);
+  const handleJumpToBookmark = useCallback(
+    (bm: BookmarkEntry) => {
+      const applyJump = () => {
+        const currentFrames = framesRef.current;
+        const reg = blockLayoutRegistryRef.current;
+        const layoutCtx = reg
+          ? reg.toBlockLayoutContext(new Map(currentFrames.map((f) => [f.id, f])))
+          : null;
+        const resolved = resolveBookmarkWorldPosition(bm, currentFrames, layoutCtx);
+        const hasLineAnchor =
+          Boolean(bm.anchor && bm.anchor.kind !== "page" && bm.anchor.kind !== "world") ||
+          typeof bm.lineY === "number";
+
+        if (hasLineAnchor) {
+          const targetScale = Math.max(0.25, cameraRef.current.scale || bm.scale || 1);
+          const targetY = window.innerHeight * READING_LINE_VIEWPORT_RATIO - resolved.worldY * targetScale;
+          const targetX = resolved.frame
+            ? window.innerWidth * 0.5 - (resolved.frame.x + resolved.frame.width * 0.5) * targetScale
+            : bm.cameraX;
+          setCamera({
+            x: Number.isFinite(targetX) ? targetX : cameraRef.current.x,
+            y: targetY,
+            scale: targetScale,
+          });
+        } else {
+          setCamera({
+            x: bm.cameraX,
+            y: bm.cameraY,
+            scale: bm.scale,
+          });
+        }
+
+        if (bm.blockId) {
+          triggerBlockPulse(bm.blockId);
+        }
+        const loc = formatBookmarkLocation(bm, currentFrames.length);
+        setStatusHint(`Jumped to ${bm.label || bm.excerpt || loc}`);
+        window.setTimeout(() => setStatusHint(null), 1600);
+      };
+
+      // If this line bookmark sits inside a collapsed dropdown/tab, auto-expand first!
+      const blockId =
+        bm.blockId ??
+        (bm.anchor && (bm.anchor.kind === "text-range" || bm.anchor.kind === "block")
+          ? bm.anchor.blockId
+          : undefined);
+      if (blockId && revealBlockAncestors(blockId)) {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(applyJump);
+        });
+        return;
+      }
+
+      applyJump();
+    },
+    [revealBlockAncestors, triggerBlockPulse],
+  );
 
   const handleDeleteBookmark = useCallback((id: string) => {
     dirtyRef.current = true;
@@ -3523,6 +3638,7 @@ export function App() {
             const manualBookmarkCount = bookmarks.filter((b) => b.kind === "manual").length;
 
             const rightBarItems: OverflowActionItem[] = [
+              // Primary inline actions (calm 6-button bar on desktop; gracefully spill on narrow/portrait)
               {
                 id: "find",
                 label: "Find",
@@ -3545,7 +3661,7 @@ export function App() {
               {
                 id: "bookmark",
                 label: "Bookmark",
-                title: `Bookmarks — auto-saves spot (Page ${currentReadingPage.pageNumber}); click to add detailed bookmark`,
+                title: "Bookmarks — auto-saves your reading line; click to bookmark this line",
                 priority: 85,
                 active: bookmarkMenuOpen || manualBookmarkCount > 0,
                 badge: manualBookmarkCount > 0 ? manualBookmarkCount : undefined,
@@ -3553,12 +3669,26 @@ export function App() {
                 onClick: () => setBookmarkMenuOpen((v) => !v),
               },
               {
+                id: "board-mode",
+                label: boardMode === "freeform" ? "Freeform" : "Scroll",
+                title: "Toggle between Continuous Vertical Reading and Freeform 2D Board",
+                priority: 70,
+                active: boardMode === "freeform",
+                icon: boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />,
+                onClick: handleToggleBoardMode,
+              },
+              // Settings & secondary controls grouped inside the Gear icon menu
+              {
                 id: "pan-lock",
-                label: verticalPanLock ? "Y-Lock" : "Pan Lock",
+                label: verticalPanLock ? "Y-Pan Lock (On)" : "Y-Pan Lock",
                 title: verticalPanLock
-                  ? "Vertical Pan Lock ON — ignores small horizontal drift when scrolling/panning"
-                  : "Vertical Pan Lock OFF — click to lock scrolling vertically",
+                  ? "Vertical Pan Lock ON — locks normal horizontal drift while scrolling"
+                  : "Vertical Pan Lock OFF — click to stabilize vertical scrolling",
                 priority: 80,
+                alwaysOverflow: true,
+                group: "Reading & Input",
+                keepOpenOnClick: true,
+                highlightTriggerDot: verticalPanLock,
                 active: verticalPanLock,
                 icon: <ArrowUpDown size={14} />,
                 onClick: () => {
@@ -3575,28 +3705,14 @@ export function App() {
                 },
               },
               {
-                id: "minimap",
-                label: "Map",
-                title: minimapOpen ? "Hide document minimap preview" : "Show VS Code-style document minimap",
-                priority: 75,
-                active: minimapOpen,
-                icon: <MapIcon size={14} />,
-                onClick: toggleMinimapOpen,
-              },
-              {
-                id: "board-mode",
-                label: boardMode === "freeform" ? "Freeform" : "Scroll",
-                title: "Toggle between Continuous Vertical Reading and Freeform 2D Board",
-                priority: 70,
-                active: boardMode === "freeform",
-                icon: boardMode === "freeform" ? <LayoutGrid size={14} /> : <Rows3 size={14} />,
-                onClick: handleToggleBoardMode,
-              },
-              {
                 id: "pen-only",
-                label: pencilOnly ? "Pen Only" : "Pen",
+                label: pencilOnly ? "Pencil-Only Mode (On)" : "Pencil-Only Mode",
                 title: "Pencil-Only Mode — ignores touch/palm input and adds a pen-draggable scrollbar",
                 priority: 65,
+                alwaysOverflow: true,
+                group: "Reading & Input",
+                keepOpenOnClick: true,
+                highlightTriggerDot: pencilOnly,
                 active: pencilOnly,
                 icon: <PenTool size={14} />,
                 onClick: () => {
@@ -3612,6 +3728,19 @@ export function App() {
                   });
                 },
               },
+              {
+                id: "minimap",
+                label: "Document Minimap",
+                title: minimapOpen ? "Hide document minimap preview" : "Show VS Code-style document minimap",
+                priority: 75,
+                alwaysOverflow: true,
+                group: "Reading & Input",
+                keepOpenOnClick: true,
+                highlightTriggerDot: false,
+                active: minimapOpen,
+                icon: <MapIcon size={14} />,
+                onClick: toggleMinimapOpen,
+              },
               ...(canSplitPages
                 ? [
                     {
@@ -3619,6 +3748,8 @@ export function App() {
                       label: "Split Pages",
                       title: "Divide continuous webpage cleanly into numbered pages without cutting paragraphs",
                       priority: 60,
+                      alwaysOverflow: true,
+                      group: "Document",
                       icon: <Scissors size={14} />,
                       onClick: handleSplitContinuousIntoPages,
                     } satisfies OverflowActionItem,
@@ -3791,8 +3922,10 @@ export function App() {
               {
                 id: "clear",
                 label: "Clear Annotations",
-                title: "Hold to clear all annotations on this document (undoable with Ctrl+Z)",
+                title: "Clear all annotations on this document (undoable with Ctrl+Z)",
                 priority: 30,
+                alwaysOverflow: true,
+                group: "Document",
                 disabled: totalAnnotations === 0,
                 danger: true,
                 icon: <Trash2 size={14} />,
@@ -3802,64 +3935,13 @@ export function App() {
                   setStatusHint("Cleared annotations (Ctrl+Z to undo)");
                   window.setTimeout(() => setStatusHint(null), 2200);
                 },
-                renderCustomInline: () => (
-                  <button
-                    type="button"
-                    className={`chrome-btn hold-ring-btn ${holdingClear ? "hold-ring-btn--active" : ""}`}
-                    title="Hold to clear all annotations on this document (undoable with Ctrl+Z)"
-                    disabled={totalAnnotations === 0}
-                    onPointerDown={(e) => {
-                      if (totalAnnotations === 0 || (e.pointerType === "mouse" && e.button !== 0)) return;
-                      clearHoldFiredRef.current = false;
-                      setHoldingClear(true);
-                      if (clearHoldTimerRef.current !== null) window.clearTimeout(clearHoldTimerRef.current);
-                      clearHoldTimerRef.current = window.setTimeout(() => {
-                        clearHoldFiredRef.current = true;
-                        setHoldingClear(false);
-                        handleClearCanvas();
-                        setStatusHint("Cleared annotations (Ctrl+Z to undo)");
-                        window.setTimeout(() => setStatusHint(null), 2200);
-                      }, 520);
-                    }}
-                    onPointerUp={() => {
-                      if (clearHoldTimerRef.current !== null) {
-                        window.clearTimeout(clearHoldTimerRef.current);
-                        clearHoldTimerRef.current = null;
-                      }
-                      setHoldingClear(false);
-                    }}
-                    onPointerLeave={() => {
-                      if (clearHoldTimerRef.current !== null) {
-                        window.clearTimeout(clearHoldTimerRef.current);
-                        clearHoldTimerRef.current = null;
-                      }
-                      setHoldingClear(false);
-                    }}
-                    onPointerCancel={() => {
-                      if (clearHoldTimerRef.current !== null) {
-                        window.clearTimeout(clearHoldTimerRef.current);
-                        clearHoldTimerRef.current = null;
-                      }
-                      setHoldingClear(false);
-                    }}
-                    onClick={() => {
-                      if (clearHoldFiredRef.current) {
-                        clearHoldFiredRef.current = false;
-                        return;
-                      }
-                      setStatusHint("Hold the trash icon briefly to clear all annotations");
-                      window.setTimeout(() => setStatusHint(null), 1800);
-                    }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                ),
               },
             ];
 
             return (
               <TopChromeOverflowBar
                 className="corner-bar corner-bar--right"
+                overflowMenuLabel="Settings & more"
                 items={rightBarItems}
                 leading={
                   penDetected ? (
@@ -3962,6 +4044,9 @@ export function App() {
             onMeasuredBlockPageHeight={handleBlockPageHeightChange}
             blockLayoutRegistryRef={blockLayoutRegistryRef}
             pulsingBlockId={pulsingBlockId}
+            bookmarks={bookmarks}
+            onJumpToBookmark={handleJumpToBookmark}
+            onBookmarkHighlight={handleBookmarkHighlight}
           />
 
           <BookmarkPopover
@@ -3970,6 +4055,9 @@ export function App() {
             onOpenChange={setBookmarkMenuOpen}
             bookmarks={bookmarks}
             currentPageNumber={currentReadingPage.pageNumber}
+            totalPages={frames.length}
+            currentLineExcerpt={currentReadingLine?.excerpt}
+            currentScrollPercent={currentReadingLine?.scrollPercent}
             currentZoomPercent={Math.round(camera.scale * 100)}
             onSaveManualBookmark={handleSaveManualBookmark}
             onJumpToBookmark={handleJumpToBookmark}
@@ -3985,7 +4073,10 @@ export function App() {
               stickies={history.present.stickies}
               textBoxes={history.present.textBoxes}
               bookmarks={bookmarks}
+              resolveBookmarkY={resolveMinimapBookmarkY}
               blockDoc={blockDoc}
+              openDisclosures={openDisclosures}
+              activeTabs={activeTabs}
               drawerOpen={drawerOpen}
               pencilOnly={pencilOnly}
               themeKey={`${themeFamily}:${appearance}:${paperBg.preset}:${paperBg.customHex ?? ""}`}
